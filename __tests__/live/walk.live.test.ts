@@ -394,7 +394,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("block-tree walk", () => {
 			// (list → mindmap, items → mindmap_item, nested lists recursively)
 			// only on the migrate endpoint (kernel/model/list_mindmap_migration.go).
 			// The kernel's getChildBlocks recurses into both types
-			// (model.Block.IsContainerBlock @ 3.8.8), so the walk must emit their
+			// (model.Block.IsContainerBlock @ 3.9.1), so the walk must emit their
 			// rows — a missing type here voids every absence judgment over
 			// mindmap content. The migrate endpoint has no layer-1 method, so
 			// this one pin rides the raw call helper; the contract layer

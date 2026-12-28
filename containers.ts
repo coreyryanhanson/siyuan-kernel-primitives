@@ -4,20 +4,20 @@
 // `(not targetable)` mark). Leaf module: no imports.
 
 /** The container kinds a section-targeted write may anchor in — the
- * kernel's `IsContainerType` set (kernel/treenode/blocktree.go @ 3.8.8:
- * "d","b","l","i","s","callout","tab","mindmap","mindmap_item"; mindmaps
- * reach real trees as retyped legacy ```mindmap fences,
+ * kernel's `IsContainerType` set (kernel/treenode/blocktree.go @ 3.9.1:
+ * "d","b","l","i","s","callout","tab","tabs","mindmap","mindmap_item";
+ * mindmaps reach real trees as retyped legacy ```mindmap fences,
  * kernel/model/list_mindmap_migration.go) MINUS `tabs` — a deliberate
  * local restriction, not a kernel refusal: `CheckContainerParent` rides
  * `IsContainerType` and accepts `tabs`, but a `NodeTabs` wrapper can only
  * hold tab items (`CanContainBlock(NodeTabs, NodeParagraph)` is false,
- * pinned by kernel treenode/tabs_test.go @ 3.8.8), so a heading can never
+ * pinned by kernel treenode/tabs_test.go @ 3.9.1), so a heading can never
  * parent there. The unnamed container (the empty type, e.g. a footnote
  * definition) is the other refusal. Both render `(not targetable)` in the
  * outline. Targetability is a property of the immediate parent only,
  * matching the kernel check it derives from. THE one declaration of the
- * kernel's container
- * vocabulary: the walk's recursion gate derives from this array, so a
+ * kernel's container vocabulary lives in this module: the walk's recursion
+ * gate derives from `KERNEL_CONTAINER_TYPES` (this array plus `tabs`), so a
  * vocabulary edit lands here and nowhere else. Exported as a frozen array
  * so consumers can enumerate it without being able to rewrite it — a Set
  * survives `Object.freeze` with its slot mutable, so the membership Set

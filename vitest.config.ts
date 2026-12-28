@@ -1,6 +1,6 @@
 // The live suite shares one kernel and is strictly ordered (the throttle pin
-// last: its arming sequence ends in a 480s per-IP lock that every later
-// authed call would ride). Its files must never run in parallel with each
+// last: its arming sequence ends in a 480s api-token IP-bucket lock that every
+// later authed call would ride). Its files must never run in parallel with each
 // other, and their order must not depend on vitest's cache-driven default
 // sort. Unit tests don't touch the kernel, so they keep default parallelism
 // via a separate project.
@@ -10,10 +10,10 @@ import type { TestSpecification } from "vitest/node";
 
 // Execution order for the live integration suite (endsWith match on the
 // file name). The throttle file must stay last: its throttle case arms the
-// kernel's per-IP lock and waits it out. Exported for the unit guard
+// API-token bucket lock for this IP and waits it out. Exported for the unit guard
 // (__tests__/liveOrder.test.ts) that fails when a live file is missing
 // from this list — an unlisted file would otherwise sort after the
-// throttle file and ride the armed per-IP lock.
+// throttle file and ride the armed lock.
 export const INTEGRATION_ORDER = [
 	"version.live.test.ts", // probe verdict first (cheapest falsifier)
 	"walk.live.test.ts",

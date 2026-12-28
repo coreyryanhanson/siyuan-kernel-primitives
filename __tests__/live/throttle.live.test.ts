@@ -1,11 +1,12 @@
-// The throttle pin — the kernel's per-IP auth-lock schedule, live-falsified
-// in the repo that owns the pin (authLockSeconds in authLock.ts). Double-gated:
+// The throttle pin — the kernel's auth-lock schedule for the api-token IP
+// bucket, live-falsified in the repo that owns the pin (authLockSeconds in
+// authLock.ts). Double-gated:
 // SIYUAN_INTEGRATION=1 for the file, SIYUAN_INTEGRATION_THROTTLE=1 for the
 // case — its arming sequence ends at a final lock of 480s and the expiry wait
 // runs ~8–10 minutes with ZERO kernel calls, so it is never CI, never run
-// twice in quick succession, and it 429-locks every client on this kernel's
-// IP for the lock's duration. Sequenced last in INTEGRATION_ORDER (see
-// vitest.config.ts).
+// twice in quick succession, and it 429-locks the api-token bucket for this
+// kernel's IP for the lock's duration. Sequenced last in INTEGRATION_ORDER
+// (see vitest.config.ts).
 //
 // The extension-cooldown leg is deliberately absent: that is a tool-layer
 // surface this package cannot reach (the dependency arrow points one way),
@@ -30,24 +31,22 @@ const THROTTLE_ENABLED =
 	INTEGRATION && process.env.SIYUAN_INTEGRATION_THROTTLE === "1";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** The kernel's lockout math at 3.8.8 (util/session.go): locking starts at
- * the 6th fail within the 15-minute sliding failure window, `30 <<
- * (FailCount - 5)` seconds, capped at 15 min; any request during a lock
- * (correct token included) records another
- * fail and overwrites the lock. This case's arming sequence ends at FailCount
+/** The kernel's lockout math at 3.9.1 (util/session.go; canonical schedule
+ * and reset rule in authLock.ts). This case's calls ride the `api-token:<ip>`
+ * bucket. Any call during a lock (correct token included) records another
+ * fail and overwrites the lock; this case's arming sequence ends at FailCount
  * 9 — 6 bogus + the 7th + the correct-token 429 + the raw during-call —
- * so the final lock is 30 << 4 = 480s (authLockSeconds(9)). Each served
- * Retry-After reports the remaining time of the lock BEFORE the fail that
- * extended it, so the last served value (240s) understates the final lock by
- * one generation — the wait floors on the computed 480s, doubled last-served
- * as drift cover. The margin absorbs clock skew (5s raced it once in the
- * client's runs). */
+ * so the final lock is `authLockSeconds(9)` = 480s. Each served Retry-After
+ * reports the remaining time of the lock BEFORE the fail that extended it,
+ * so the last served value (240s) understates the final lock by one
+ * generation — the wait floors on the computed 480s, doubled last-served as
+ * drift cover. The margin absorbs clock skew. */
 const THROTTLE_FINAL_LOCK_MS = 480_000;
 const SLEEP_MARGIN_MS = 15_000;
 
 describe.skipIf(!THROTTLE_ENABLED)("auth-throttle pin", () => {
 	it(
-		"6 bogus auths arm the per-IP lock, a correct token rides it, a call during the lock re-arms it, expiry self-heals",
+		"6 bogus auths arm the api-token IP bucket, a correct token rides it, a call during the lock re-arms it, expiry self-heals",
 		{ timeout: 1_500_000 },
 		async () => {
 			const client = new SiYuanKernelClient(BASE_URL, TOKEN);
@@ -93,8 +92,9 @@ describe.skipIf(!THROTTLE_ENABLED)("auth-throttle pin", () => {
 			expect(served).toBeLessThanOrEqual(authLockSeconds(6));
 			console.error(`[throttle] 7th served Retry-After: ${served}`);
 
-			// 8th, correctly-authenticated call: the same 429 — the lock is
-			// shared per-IP (two identities' failures, exercised for real) — and
+			// 8th, correctly-authenticated call: the same 429 — both clients
+			// authenticate through the api-token source, so the lock is shared
+			// in the `api-token:<ip>` bucket (exercised for real) — and
 			// the typed client throws the rate-limit class on a real 429 (the
 			// layer-1 seam a consumer's gate stubs against).
 			let served8: SiYuanRateLimitError | undefined;
@@ -139,12 +139,12 @@ describe.skipIf(!THROTTLE_ENABLED)("auth-throttle pin", () => {
 
 			// Post-expiry: the next call succeeds with no recovery step
 			// (self-healing expiry). One bounded recovery cycle covers an
-			// external auth-fail source on this IP (another client's bad token
-			// re-arms the shared per-IP lock during the blind wait — observed
-			// live once): sleep out the served remainder and probe again. The
-			// sleep always lands past the served remaining time, so it converges
-			// as soon as the external fails stop; if they continue, no wait
-			// strategy can terminate and the case goes red naming the external
+			// external auth-fail source on this IP (another API-token client's bad
+			// token re-arms the shared api-token bucket lock during the blind wait):
+			// sleep out the served remainder and probe again.
+			// The sleep always lands past the served remaining time, so it
+			// converges as soon as the external fails stop; if they continue, no
+			// wait strategy can terminate and the case goes red naming the external
 			// source.
 			try {
 				await client.listNotebooks();

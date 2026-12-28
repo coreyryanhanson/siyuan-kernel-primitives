@@ -17,13 +17,12 @@ import type { TransactClient } from "../client.js";
 import type { DeleteKernelClient } from "../delete.js";
 import { statementKind } from "../testing.js";
 import { sqlString } from "../sql.js";
-import type { KernelProbeResult } from "../version.js";
-import type { WalkedBlock } from "../walk.js";
+import { PINNED_SIYUAN_VERSION, type KernelProbeResult } from "../version.js";
 import type { WriteKernelClient } from "../write.js";
 
 export const okProbe: KernelProbeResult = {
 	verdict: "ok",
-	kernelVersion: "3.8.8",
+	kernelVersion: PINNED_SIYUAN_VERSION,
 };
 export const driftProbe: KernelProbeResult = {
 	verdict: "drift",
@@ -91,7 +90,7 @@ export function stubClient(routes: StubRoutes = {}): {
 	const calls: { method: string; args: unknown }[] = [];
 	const client: WriteKernelClient = {
 		baseUrl: "http://127.0.0.1:6806",
-		getVersion: async () => "3.8.8",
+		getVersion: async () => PINNED_SIYUAN_VERSION,
 		listNotebooks: async () => ({ notebooks: [] }),
 		async query(stmt) {
 			calls.push({ method: "query", args: stmt });
@@ -178,16 +177,6 @@ export function collapseWindow<T>(fn: () => Promise<T>): Promise<T> {
 export const txFor = (id: string): BlockTransaction[] => [
 	{ doOperations: [{ id }] },
 ];
-
-export const walked = (id: string): WalkedBlock => ({
-	id,
-	type: "p",
-	subType: "",
-	content: "",
-	markdown: "",
-	parentId: "doc",
-	parentType: "d",
-});
 
 /** The blocks-index rows the membership reads route on, derived from the
  * same fixture tree the walk reads (each key is a doc root) — fixture and

@@ -32,6 +32,20 @@ describe("createDocVerified", () => {
 		expect(calls).toEqual([]);
 	});
 
+	it("carries the kernel's structured refusal reason on kernel-refused", async () => {
+		const { client } = stubClient({
+			createError: new SiYuanApiError(200, -1, "index not ready", {
+				reason: "indexUnavailable",
+			}),
+		});
+		const outcome = await createDocVerified(client, okProbe, base);
+		expect(outcome).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 200, code -1: index not ready)",
+			reason: "indexUnavailable",
+		});
+	});
+
 	it("mints the trimmed form the judgment advises and returns the live tree's evidence", async () => {
 		const { client, calls } = stubClient({
 			getHPathByID: (id) => (id === "d-new" ? "/Docker Networking" : "/doc"),
@@ -114,6 +128,31 @@ describe("createDocVerified", () => {
 		expect(outcome).toEqual({ kind: "parent-missing", parentId: "d-gone" });
 		// The mint never fired.
 		expect(calls.some((c) => c.method === "createDocWithMarkdown")).toBe(false);
+	});
+
+	it("refuses a parent row whose stored hpath is missing or empty — never mints at root", async () => {
+		for (const row of [
+			{ id: "d-parent", content: "Parent" },
+			{ id: "d-parent", hpath: "", content: "Parent" },
+		]) {
+			const { client, calls } = stubClient({
+				query: (stmt) =>
+					stmt.startsWith(STMT_HEADS["parent-lookup"]) ? [row] : [],
+			});
+			const outcome = await collapseWindow(() =>
+				createDocVerified(client, okProbe, {
+					...base,
+					parentId: "d-parent",
+				}),
+			);
+			expect(outcome).toEqual({
+				kind: "parent-missing",
+				parentId: "d-parent",
+			});
+			expect(calls.some((c) => c.method === "createDocWithMarkdown")).toBe(
+				false,
+			);
+		}
 	});
 
 	it("polls a parent whose blocks row has not landed yet, then mints nested", async () => {

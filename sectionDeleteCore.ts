@@ -131,9 +131,10 @@ export type SectionDeletePlan = Extract<
  *   too — the cascade never ran — and it is guarded on the plan's op
  *   count: an empty issued set short-circuits to `judged`, so the arm
  *   cannot fire vacuously on a section-less heading. Cause-free by
- *   design — the kernel reports no batch failure reason over HTTP, and
- *   the walk cannot distinguish a clean rollback from damaged-index
- *   residue.
+ *   design — the kernel reports no batch failure reason over HTTP. A
+ *   clean rollback's source/blocktree restore and queued SQL are
+ *   `batch.ts`'s; the walk still cannot distinguish a clean rollback
+ *   from damaged-index residue.
  * - `members-survived` — the batch acked but some issued ids are still
  *   present: the sub-cliff silent no-op behind HTTP success.
  *   `survivedIds` rides in issued order; presence is sound even on an

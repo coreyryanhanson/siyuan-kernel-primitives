@@ -1,9 +1,10 @@
 // Version-coupled knowledge: the SiYuan version pin and the kernel probe.
 // This package is the only layer coupled to a specific SiYuan version. The
-// auth-lock schedule
-// and the dodge over it live beside the pin in `authLock.ts`. Change the
-// pin only via the upgrade checklist: re-run the live integration suite
-// against the new kernel before bumping.
+// auth-lock schedule and the dodge over it live beside the pin in
+// `authLock.ts`. Change the pin only via the upgrade checklist: stage the
+// `PINNED_SIYUAN_VERSION` bump on the branch so the exact-match live harness
+// accepts the new kernel, then run the live integration suite against it; a
+// green live run gates merging and releasing the bump.
 
 import type { NotebookList } from "siyuan-kernel-api";
 
@@ -17,7 +18,7 @@ export interface KernelProbeClient {
 
 /** The only kernel version this package's behavior is written against.
  * The tool layer imports this — it never names a version itself. */
-export const PINNED_SIYUAN_VERSION = "3.8.8";
+export const PINNED_SIYUAN_VERSION = "3.9.1";
 
 /** The narrow probe verdict the write primitives accept: the observed
  * kernel version rides each member, so consumers never re-derive it and it
@@ -42,9 +43,9 @@ export type KernelProbeResult =
  * The parameter is the probe's true dependency: only the version read. The
  * wider `KernelProbeClient` above satisfies it structurally — it exists for
  * the validation pipeline that shares the probe's client. */
-export async function probeKernel(client: {
-	getVersion(): Promise<string>;
-}): Promise<KernelProbeResult> {
+export async function probeKernel(
+	client: Pick<KernelProbeClient, "getVersion">,
+): Promise<KernelProbeResult> {
 	const kernelVersion = await client.getVersion();
 	return kernelVersion === PINNED_SIYUAN_VERSION
 		? { verdict: "ok", kernelVersion }

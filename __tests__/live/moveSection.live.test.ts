@@ -6,10 +6,11 @@
 // and its degenerates, the concurrent-append swallow the landed judgment
 // must name, the folded boundary anchor, the chain anchor's recursion
 // into an empty-section tail heading, the container shapes (list items,
-// callouts), the kernel backstops behind the group refusals, the
-// cross-doc rollback residue and its source-doc heal, and the ≥32-op
-// per-op-path batch. The per-id pins live in move.live.test.ts. Ordered
-// before the throttle file; teardown asserts zero strays.
+// callouts), the kernel backstops behind the group refusals, a clean
+// cross-doc rollback's synchronous blocktree restore and queued SQL
+// convergence, and the ≥32-op per-op-path batch. The per-id pins live in
+// move.live.test.ts. Ordered before the throttle file; teardown asserts
+// zero strays.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SiYuanKernelClient } from "siyuan-kernel-api";
 import type { TransactionOperation } from "siyuan-kernel-api";
@@ -18,10 +19,12 @@ import { transactThenWalk } from "../../batch.js";
 import { planMoveSection } from "../../moveSectionPlan.js";
 import { PINNED_SIYUAN_VERSION } from "../../version.js";
 import { walkBlockTree, type WalkedTree } from "../../walk.js";
+import { sqlString } from "../../sql.js";
 import {
 	INTEGRATION,
 	LIVE_TIMEOUT,
 	mintDoc,
+	pollUntil,
 	rawKernelCall,
 	setupFixtures,
 	TOKEN,
@@ -1163,24 +1166,30 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 		);
 
 		it(
-			"a rolled-back cross-doc batch leaves wrong-root rows that only a source-doc write heals; heal-then-retry lands whole",
+			"a clean cross-doc rollback restores the source + blocktree synchronously and converges SQL asynchronously; the retry lands whole",
 			async () => {
-				// The residue round trip: a batch with an injected skip-class op
-				// rolls back whole behind the code-0 ack; the moved ids' blocktree
-				// rows carry the post-move layout behind the pre-move source tree
-				// and resolve not-found (never a wrong block); a committed write
-				// to the destination heals nothing (its tree never contained the
-				// node); a committed write to the SOURCE doc re-upserts the rows;
-				// the healed retry lands whole.
+				// A batch with an injected skip-class op rolls back whole behind
+				// the code-0 ack. On 3.9.1 the rollback restores the document
+				// sources and blocktree synchronously (ids resolve immediately,
+				// no committed write needed), and queues the tree's SQL upsert so
+				// the blocks index converges asynchronously. The retry then lands
+				// whole from fresh walks.
 				const infoCode = async (id: string): Promise<number> => {
 					const res = await rawKernelCall("/api/block/getBlockInfo", { id });
 					return (res.body as { code: number } | undefined)?.code ?? -999;
 				};
-				const src = await mintSectionSource("Residue Src");
+				const sqlRootOf = async (id: string): Promise<string | null> => {
+					// pi-lens-ignore: sql-injection
+					const rows = await client.query(
+						`SELECT root_id FROM blocks WHERE id = ${sqlString(id)}`,
+					);
+					return rows[0] ? String(rows[0]!.root_id) : null;
+				};
+				const src = await mintSectionSource("Rollback Src");
 				const destId = await mintDoc(
 					client,
 					box,
-					"/Residue Dest",
+					"/Rollback Dest",
 					"# D\n\nd1\n\n## B\n\nb1\n\n## Z\n\nz1\n",
 				);
 				const destWalk = await walkBlockTree(client, destId);
@@ -1210,17 +1219,15 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 				expect(rootContent(batched.walks[0])).toEqual(rootContent(src.walk));
 				expect(rootContent(batched.walks[1]!)).toEqual(rootContent(destWalk));
 				const m1 = byContent(src.walk, "m1");
-				expect(await infoCode(m1.id)).toBe(-1);
-				// A committed write to the DESTINATION doc heals nothing.
-				await client.appendBlock({ data: "dest heal\n", parentID: destId });
-				expect(await infoCode(m1.id)).toBe(-1);
-				// A committed write to the SOURCE doc restores resolvability.
-				await client.appendBlock({
-					data: "source heal\n",
-					parentID: src.docId,
-				});
+				// Blocktree ids resolve synchronously after the clean rollback.
 				expect(await infoCode(m1.id)).toBe(0);
-				// Heal-then-retry lands whole.
+				// SQL converges via the queued upsert — no committed write.
+				await pollUntil(
+					`SQL root of ${m1.id} converging to the source doc after rollback`,
+					async () => (await sqlRootOf(m1.id)) === src.docId,
+				);
+				expect(await sqlRootOf(m1.id)).toBe(src.docId);
+				// The retry lands whole.
 				const landed = expectSectionRoute(
 					await runSectionMove({
 						blockId: src.id("H"),
@@ -1246,14 +1253,12 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 					"m3",
 					"Z",
 					"z1",
-					"dest heal",
 				]);
 				expect(rootContent(landed.postSourceWalk)).toEqual([
 					"S",
 					"s0",
 					"T",
 					"t1",
-					"source heal",
 				]);
 			},
 			LIVE_TIMEOUT,

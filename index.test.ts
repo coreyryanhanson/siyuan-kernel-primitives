@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -525,9 +526,8 @@ describe("statement head single home", () => {
 // silently unreachable downstream). barrelCoverage() deliberately
 // attributes nothing to layer-1 specifiers, so the completeness accounting
 // cannot catch a new layer-1 value arriving un-re-exported; this test does.
-// Layer 1's type-only exports are erased at runtime and unreachable here —
-// the barrels' type re-exports are covered by the public-type nameability
-// guard above.
+// Layer 1's type-only exports are erased at runtime and unreachable here;
+// the source-derived parity test below covers them.
 describe("identity surface", () => {
 	function isErrorClass(value: unknown): boolean {
 		if (typeof value !== "function") return false;
@@ -555,6 +555,26 @@ describe("identity surface", () => {
 		const missing = Object.keys(layer1).filter(
 			(name) => read[name] !== layer1[name],
 		);
+		expect(missing).toEqual([]);
+	});
+
+	// The type half: values are checked at runtime above, type-only exports
+	// erase at runtime, so compare the layer-1 entry source against the read
+	// barrel's source-derived export names.
+	it("the read barrel re-exports every layer-1 export name", () => {
+		const layer1Source = readFileSync(
+			createRequire(import.meta.url).resolve("siyuan-kernel-api"),
+			"utf8",
+		);
+		// declaredNames cannot see star re-exports, so a layer-1 entry that
+		// switched to them would shrink the name set silently and pass.
+		expect(stripComments(layer1Source)).not.toMatch(/export\s+(?:type\s+)?\*/);
+		const layer1Names = declaredNames(layer1Source);
+		const readNames = declaredNames(
+			readFileSync(path.join(root, "index.ts"), "utf8"),
+		);
+		expect(layer1Names.size).toBeGreaterThan(0);
+		const missing = [...layer1Names].filter((name) => !readNames.has(name));
 		expect(missing).toEqual([]);
 	});
 });

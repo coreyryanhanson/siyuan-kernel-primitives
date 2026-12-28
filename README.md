@@ -7,7 +7,7 @@ re-derive its sharp edges. Built on
 a typed thin HTTP client — this package adds the layer the thin client
 deliberately does not have: judgment.
 
-Written against one pinned kernel — SiYuan **3.8.8** — and pre-1.0: names
+Written against one pinned kernel — SiYuan **3.9.1** — and pre-1.0: names
 and arm shapes may still move before 1.0.
 
 **Contents:** [Why this exists](#why-this-exists) · [Install](#install) ·
@@ -30,9 +30,11 @@ knowledge as tested, version-pinned primitives:
   `getChildBlocks` walk — `walkBlockTree` does it in document order, with
   true parentage, bounded depth, and a `tolerateVanished` mode (`boolean`,
   or `"belowRoot"` which keeps the root call strict) for read paths.
-- **DML through `/api/query/sql` is a silent no-op.** SQL that "succeeds"
-  changed nothing. Writes are verified against the live tree, never trusted
-  from the HTTP result.
+- **DML through `/api/query/sql` mutates the derived SQL index, never the
+  live tree.** In 3.9.1 default and `multiple` modes execute writes; the
+  kernel refuses them under `mode:"readonly"`, which is the mode the typed
+  client's `query()` sends. Writes are verified against the live tree,
+  never trusted from the HTTP result.
 - **Async convergence.** `blocks.content`, `refs`, and `hpath` settle
   asynchronously behind a write (hpath last). The verify loops poll the
   pinned retry schedule (150 ms → 2000 ms, ~4 s worst case) instead of
@@ -51,12 +53,12 @@ knowledge as tested, version-pinned primitives:
   the document. The walk field's per-child `markdown` is the stored body's
   rendering; `readDoc`/`docBody` serve it with the empty-export omission
   counted in `omittedEmpty`.
-- **Auth lock scheduling.** Auth failures inside the kernel's 15-minute
-  sliding window arm a per-IP lock (starting at the 6th, `30 << (fail − 5)`
-  s, 15-min cap, re-armed by any call made during the lock).
-  `authLockSeconds` is the exported formula, and `authLockDodge` the
-  exported reducer over it, so callers can dodge the lock instead of
-  extending it.
+- **Auth lock scheduling.** Auth failures lock the calling IP's request-source
+  bucket — API-token clients share `api-token:<ip>`, isolated from the other
+  auth buckets. Locking starts at the 6th failure (`30 << (fail − 5)` s,
+  15-min cap); any call during the lock re-arms it. `authLockSeconds` is the
+  exported formula and `authLockDodge` the reducer over it, so callers can
+  dodge the lock instead of extending it.
 
 Everything here is written against **one pinned kernel version**
 (`PINNED_SIYUAN_VERSION`). This is the only layer in the stack coupled to a
@@ -434,8 +436,9 @@ const docOutcome = await moveDocVerified(client, probe, {
   `previousID` instead). Its outcome is the batched sequences' phase union
   (`refused` / `unverified` / `judged`). All-or-nothing at the transport:
   skip-class and legality rejections roll the whole batch back behind HTTP
-  success, so the verdict reads `nothing-moved`, never ok (cross-doc
-  recovery heals the SOURCE doc, then re-issues once).
+  success, so the verdict reads `nothing-moved`, never ok (a clean rollback
+  restores sources + blocktree synchronously and SQL converges
+  asynchronously; retry once from fresh walks).
 - **Section verdict arms:** `landed` (the run's ids, the owner report, the
   destination's own judgment in `destination`, and both post-write walks),
   `landed-divergent` (the run landed but not as enumerated — a drag-at-front
@@ -532,8 +535,9 @@ const outcome = await deleteSectionVerified(client, probe, {
 // state at the ack):
 //   `judged`              every delete-set member absent; the receipt
 //                         carries the plan's heading
-//   `nothing-deleted`     the whole batch rolled back — cause-free; recovery
-//                         is repair-first, then one whole-section re-issue
+//   `nothing-deleted`     the whole batch rolled back — cause-free; retry
+//                         once from fresh walks (failed-restore damage stays
+//                         repair-first)
 //   `members-survived`    the sub-cliff silent no-op — some issued ids still
 //                         present behind HTTP success
 //   `post-walk-truncated` the walk's absence facts are unconfirmed
@@ -557,28 +561,31 @@ if (probe.verdict === "drift") { /* warn, refuse writes, … */ }
 
 ## Version coupling and upgrades
 
-The pin is not decoration: this release is written against SiYuan **3.8.8**,
+The pin is not decoration: this release is written against SiYuan **3.9.1**,
 and the functions here encode that kernel's behaviors (the ones listed above,
 plus the transaction response shape and the walk/SQL content equivalence). If
 you run a different kernel version, `probeKernel` tells you, and writes
 refuse on a drifted verdict rather than mis-verify.
 
-Re-pinning is a checklist, not a version bump: run this repo's live
-integration suite (`SIYUAN_INTEGRATION=1 SIYUAN_BASE_URL=… SIYUAN_API_TOKEN=…`)
-against your actual kernel **before** changing `PINNED_SIYUAN_VERSION` —
+Re-pinning is a checklist, not a version bump: stage the
+`PINNED_SIYUAN_VERSION` bump on the branch so the exact-match live harness
+accepts it, then run this repo's live integration suite
+(`SIYUAN_INTEGRATION=1 SIYUAN_BASE_URL=… SIYUAN_API_TOKEN=…`) against it —
 it falsifies the walk shape, title storage, by-ID reads, verify loops, and
-the auth-lock schedule live. The same run confirms the no-op premises the
-verdicts lean on: failed and missing deletes still answer synchronously
-(never a silent no-op behind HTTP success).
+the auth-lock schedule live. The same run confirms the per-id delete premise:
+a missing block target still rejects synchronously, never a silent no-op
+behind HTTP success.
 
 ## Client
 
 Bring your own client — anything structurally satisfying `KernelReadClient`
 (reads) or `WriteKernelClient` (writes) works, which makes stubbing trivial.
-The capability subsets (`SqlClient`, `ChildBlocksClient`, `SearchClient`,
-`HPathClient`, plus `TransactClient` and `DeleteBlockClient` for the batched
-and delete paths) are exported separately, so a stub can declare exactly the
-reads its flow consumes. For the real thing, use `SiYuanKernelClient` from
+The read capability subsets (`SqlClient`, `ChildBlocksClient`, `SearchClient`,
+`HPathClient`, and their composition `KernelReadClient`) are exported from
+the read barrel, so a stub can declare exactly the reads its flow consumes.
+The write-side subsets (`TransactClient`, `DeleteBlockClient`, and the
+per-flow client types) stay internal — type a stub against
+`WriteKernelClient`. For the real thing, use `SiYuanKernelClient` from
 [`siyuan-kernel-api`](https://github.com/coreyryanhanson/siyuan-kernel-api),
 re-exported from the read barrel so error-class identity checks
 (`instanceof SiYuanApiError`) hold with a single copy in your tree.
@@ -592,7 +599,7 @@ node scripts/check-pack.mjs                     # package contents
 # live (mutates a real kernel — point at one you can afford to touch):
 SIYUAN_INTEGRATION=1 SIYUAN_BASE_URL=… SIYUAN_API_TOKEN=… npx vitest run
 # the auth-lock/throttle case additionally needs SIYUAN_INTEGRATION_THROTTLE=1
-# (it arms the kernel's per-IP lock for ~8 minutes; sequenced last)
+# (it arms the API-token lock for this IP for ~8 minutes; sequenced last)
 ```
 
 Flat layout, raw `.ts` published, no build step. CI runs `lint` →

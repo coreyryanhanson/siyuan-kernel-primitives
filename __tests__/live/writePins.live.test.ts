@@ -704,7 +704,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 	);
 
 	// -------------------------------------------------------------------
-	// Insert-landed judgment + the silent-DML no-op
+	// Insert-landed judgment + the SQL-DML pin
 	// -------------------------------------------------------------------
 
 	it(
@@ -794,7 +794,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 		"appendBlock accepts every markdown-mintable container kind as a write-parent (the TARGETABLE_CONTAINER_TYPES vocabulary)",
 		async () => {
 			// The set's members are the kernel's write-parent vocabulary
-			// (IsContainerType @ 3.8.8). The table drives only the
+			// (IsContainerType @ 3.9.1). The table drives only the
 			// markdown-mintable members — "d" is the doc root, "l"/"tab"
 			// carry no heading-mintable fixture, and "mindmap"/"mindmap_item"
 			// exist only after the legacy-fence migration (pinned by the walk
@@ -872,47 +872,83 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 	);
 
 	it(
-		'silent-DML no-op pin: query/sql UPDATE/DELETE answer success and change nothing (single and mode:"multiple")',
+		'SQL-DML pin: query/sql writes mutate the derived index in default and mode:"multiple"; mode:"readonly" refuses them and the live tree stays authoritative',
 		async () => {
 			const docId = await mintDoc(
 				client,
 				boxId,
-				"/dml noop live",
-				"# dml noop live\n\nuntouchable paragraph\n",
+				"/dml pin live",
+				"# dml pin live\n\nuntouchable paragraph\n\ndeletable paragraph\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
-				`SELECT id FROM blocks WHERE root_id = ${sqlString(String(docId))} AND type = 'p' LIMIT 1`,
+				`SELECT id, content FROM blocks WHERE root_id = ${sqlString(String(docId))} AND type = 'p'`,
 			);
-			const blockId = String(rows[0]!.id);
+			const updateId = String(
+				rows.find((r) => r.content === "untouchable paragraph")!.id,
+			);
+			const deleteId = String(
+				rows.find((r) => r.content === "deletable paragraph")!.id,
+			);
+			const contentOf = async (id: string): Promise<string> => {
+				// pi-lens-ignore: sql-injection
+				const result = await client.query(
+					`SELECT content FROM blocks WHERE id = ${sqlString(id)}`,
+				);
+				return String(result[0]?.content ?? "");
+			};
+			const rowCount = async (id: string): Promise<number> => {
+				// pi-lens-ignore: sql-injection
+				const result = await client.query(
+					`SELECT COUNT(*) AS n FROM blocks WHERE id = ${sqlString(id)}`,
+				);
+				return Number(result[0]?.n ?? 0);
+			};
+			const treeHas = async (content: string): Promise<boolean> =>
+				(await walkBlockTree(client, docId)).blocks.some(
+					(b) => b.content === content,
+				);
+
+			// Default-mode UPDATE mutates the derived index; the tree stays put.
 			const res = await rawKernelCall("/api/query/sql", {
-				stmt: `UPDATE blocks SET content = 'hijacked' WHERE id = '${blockId}'`,
+				stmt: `UPDATE blocks SET content = 'hijacked' WHERE id = ${sqlString(updateId)}`,
 			});
 			expect(res.status).toBe(200);
-			const body = res.body as { code?: number };
-			expect(body.code).toBe(0);
-			const still = await client.query(
-				`SELECT content FROM blocks WHERE id = ${sqlString(String(blockId))}`,
-			);
-			expect(String(still[0]!.content)).toBe("untouchable paragraph");
+			expect((res.body as { code?: number }).code).toBe(0);
+			expect(await contentOf(updateId)).toBe("hijacked");
+			expect(await treeHas("untouchable paragraph")).toBe(true);
 
-			// DELETE is equally inert — raw, and again under mode:"multiple"
-			// (multi-statement input): the index row survives, the tree still
-			// serves the content. The endpoint is no longer a mutation vector.
+			// mode:"readonly" is the kernel-enforced guard the typed client's
+			// query() rides; writes are refused there.
+			const readonly = await rawKernelCall("/api/query/sql", {
+				stmt: `UPDATE blocks SET content = 'not applied' WHERE id = ${sqlString(updateId)}`,
+				mode: "readonly",
+			});
+			expect(readonly.status).toBe(200);
+			const readonlyBody = readonly.body as { code?: number; msg?: string };
+			expect(readonlyBody.code).toBe(-1);
+			expect(readonlyBody.msg).toContain("read-only");
+			expect(await contentOf(updateId)).toBe("hijacked");
+			expect(await treeHas("untouchable paragraph")).toBe(true);
+
+			// Default-mode DELETE removes the index row; the tree keeps the block.
 			const del = await rawKernelCall("/api/query/sql", {
-				stmt: `DELETE FROM blocks WHERE id = '${blockId}'`,
+				stmt: `DELETE FROM blocks WHERE id = ${sqlString(deleteId)}`,
 			});
 			expect(del.status).toBe(200);
 			expect((del.body as { code?: number }).code).toBe(0);
+			expect(await rowCount(deleteId)).toBe(0);
+			expect(await treeHas("deletable paragraph")).toBe(true);
+
+			// mode:"multiple" also executes writes; the tree keeps the block.
 			const multi = await rawKernelCall("/api/query/sql", {
-				stmt: `SELECT 1; DELETE FROM blocks WHERE id = '${blockId}'`,
+				stmt: `SELECT 1; DELETE FROM blocks WHERE id = ${sqlString(updateId)}`,
 				mode: "multiple",
 			});
 			expect(multi.status).toBe(200);
-			// pi-lens-ignore: sql-injection
-			const surviving = await client.query(
-				`SELECT COUNT(*) AS n FROM blocks WHERE id = ${sqlString(String(blockId))}`,
-			);
-			expect(Number(surviving[0]!.n)).toBe(1);
+			expect((multi.body as { code?: number }).code).toBe(0);
+			expect(await rowCount(updateId)).toBe(0);
+			expect(await treeHas("untouchable paragraph")).toBe(true);
 		},
 		LIVE_TIMEOUT,
 	);

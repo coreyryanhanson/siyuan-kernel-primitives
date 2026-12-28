@@ -43,7 +43,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("kernel probe", () => {
 		async () => {
 			// The consumers' breaker-contact rule counts on this: a probe
 			// needs no valid token, so it records no auth failure (and never
-			// arms the per-IP lock).
+			// arms the api-token bucket's lock for this IP).
 			const bogus = new SiYuanKernelClient(BASE_URL, "bogus-probe-token");
 			const probe = await probeKernel(bogus);
 			expect(probe.verdict).toBe("ok");

@@ -4,7 +4,7 @@ Deterministic primitives over SiYuan's kernel HTTP API. Single flat npm
 package; **no build step** — raw `.ts` is published and the entry points
 point straight at `.ts` files. Typechecking is `tsc --noEmit` only. Do not
 add an emit/build pipeline. Node ≥ 20; the one runtime dep is
-`siyuan-kernel-api`, pinned exact (`0.6.0`).
+`siyuan-kernel-api`, pinned exact (`0.7.0`).
 
 ## Commands
 
@@ -81,8 +81,9 @@ carries its evidence.
   `deleteDocVerified`, `deleteSectionVerified` (heading plus every
   member, ONE kernel transaction, judged from the single post-write
   walk), plus the shared `MutationFailure` / `VerificationCause` types,
-  `KernelRefusal` / `JudgedTransportFailure` (the post-mutation failure
-  arms the batched sequences surface), `BatchedRefusal` /
+  `KernelRefusal` / `JudgedTransportFailure` / `JudgedWalkFailure` (the
+  post-mutation failure arms the batched sequences surface),
+  `BatchedRefusal` /
   `BatchedUnverified` (the batched sequences' shared phase unions,
   declared once on `batch.ts`),
   `ScopingRefusal` (and its `foreign` arm's own name, `ForeignRefusal`),
@@ -149,7 +150,7 @@ Invariants over the surface:
 
 ## Kernel-version coupling
 
-- `PINNED_SIYUAN_VERSION` in `version.ts` is **3.8.8**; the primitives encode
+- `PINNED_SIYUAN_VERSION` in `version.ts` is **3.9.1**; the primitives encode
   that kernel's behaviors and are falsified by this repo's suites.
 - The public write entries take a required `KernelProbeResult` and refuse on
   `drift` *before* any kernel call — exceptionless. `probeKernel` **rethrows**
@@ -169,11 +170,13 @@ Invariants over the surface:
   sequence at its own first-mutation position.
 - The batched route (`POST /api/transactions`, consumed through
   `batch.ts`, `sectionDeleteCore.ts`/`deleteSection.ts`/`replace.ts`,
-  and `moveSection.ts`) rides 3.8.8 kernel facts — ack-time commit-wait,
+  and `moveSection.ts`) rides 3.9.1 kernel facts — ack-time commit-wait,
   whole-group rollback behind HTTP success (cause-free over HTTP), the
   sub-cliff silent no-op, the ≥32-op single-tree bulk path (whole-batch
-  void behind the success ack, no partial apply), rollback index residue
-  (repair-first recovery, never a by-id delete), and queue ordering.
+  void behind the success ack, no partial apply), a clean rollback
+  restoring sources + blocktree synchronously with queued SQL convergence
+  (failed-restore/index-repair damage stays repair-first, never a by-id
+  delete), and queue ordering.
   Their full statements live on the module docstrings — `batch.ts` for
   the transport facts, `sectionDeleteCore.ts` for the delete judgment
   arms, `moveSectionPlan.ts` for the move codec's — keep them there when
@@ -182,8 +185,17 @@ Invariants over the surface:
   `delete.live`, `replace.live`, `move.live`, and `moveSection.live`; arm shapes pinned by
   `sectionDeleteCore.test.ts`, `deleteSection.test.ts`,
   `replace.test.ts`, and `moveSection.test.ts`.
-- Re-pinning is a checklist, not a version bump: run the live suite against
-  the new kernel first (see README).
+- `createDocVerified` rides 3.9.1 path-addressing refusals:
+  `createDocWithMd` failures arrive as `kernel-refused` carrying the
+  structured `reason` when supplied (`indexUnavailable` is transient until
+  the notebook's `indexState` is `ready`; `pathAmbiguous` and
+  `legacyPathUnsupported` are permanent — re-address, don't retry). Canonical
+  detail lives on `create.ts`; the live fixtures wait out `indexState`, but
+  the refusal reasons themselves are unit-stubbed, not live-falsified.
+- Re-pinning is a checklist, not a version bump: stage the
+  `PINNED_SIYUAN_VERSION` bump on the branch so the exact-match live harness
+  accepts the new kernel, then run the live suite against it (see README); a
+  green live run gates merging and releasing the bump.
 - Index reads that must survive the blocks index's async convergence poll the
   convergence window (`convergence.ts`): `VERIFY_RETRY_DELAYS_MS` is the
   fixed table, `verifyWithinWindow` the poll loop — the blocks index settles
@@ -249,12 +261,12 @@ Invariants over the surface:
 - Live files run serially in a fixed order (`INTEGRATION_ORDER` in
   `vitest.config.ts`); the order is exported for a unit guard
   (`__tests__/liveOrder.test.ts`) that fails when a live file is missing from
-  the list. **The throttle file must stay last** — it arms the kernel's
-  per-IP lock (~8 min), and an unlisted file sorts after it and would ride
-  the armed lock. Add any new live file to that list.
+  the list. **The throttle file must stay last** — it arms the API-token
+  auth lock for this IP (~8 min), and an unlisted file sorts after it and
+  would ride the armed lock. Add any new live file to that list.
 - `SIYUAN_INTEGRATION_THROTTLE=1` additionally enables the throttle case;
-  don't run it twice in quick succession (it 429-locks every client on that
-  IP).
+  don't run it twice in quick succession (it 429-locks the API-token bucket
+  for this IP).
 
 ## Architecture
 
@@ -263,16 +275,19 @@ arm shapes and kernel-coupled facts (the live suite rehearses them in place
 on upgrade passes) — read the module for depth. Stated here: one line per
 module, plus the cross-module invariants no single module owns.
 
-- `client.ts` — the kernel capability subsets (`SqlClient`,
-  `ChildBlocksClient`, `SearchClient`, `TransactClient`, `HPathClient`,
-  `DeleteBlockClient`) composed into `KernelReadClient`; no endpoint is
+- `client.ts` — the kernel capability subsets: `KernelReadClient` composes
+  the read subsets (`SqlClient`, `ChildBlocksClient`, `SearchClient`,
+  `HPathClient`), while the write-side subsets (`TransactClient`,
+  `DeleteBlockClient`) and the flow subsets stay internal to
+  `WriteKernelClient` (exported behind `./write`); no endpoint is
   re-wrapped, and each flow module declares only the subset it consumes.
 - `walk.ts` — the document-order `getChildBlocks` walk and its recursion
   policy; never SQL enumeration. Its product `WalkedTree` carries the
   truncation split (the invariant above).
 - `containers.ts` — the one declaration of the kernel's container
-  vocabulary (`TARGETABLE_CONTAINER_TYPES`, exported frozen, membership
-  module-private); the walk's recursion gate derives from it.
+  vocabulary: `TARGETABLE_CONTAINER_TYPES` (exported frozen, membership
+  module-private) is the public targetability set, while the internal
+  `KERNEL_CONTAINER_TYPES` adds `tabs` and feeds the walk's recursion gate.
 - `heading.ts` — the heading judgments over a walk plus
   `resolveHeadingTarget`, the pure pre-mutation heading-target judgment
   (no kernel client).
@@ -295,6 +310,10 @@ module, plus the cross-module invariants no single module owns.
 - `stmtKind.ts` — the single home of the SQL statement heads; the public
   face is `statementKind` on the `./testing` entry, so a SQL-routed stub
   keys on statement identity, never statement text.
+- `sql.ts` — `sqlString`, the shared SQL string escaping helper.
+- `body.ts` — the stored body read (`docBody` standalone stitch, `readDoc`
+  unified walk+body read): one joiner and one omitted-empty policy, rows
+  alongside the body.
 - `placement.ts` — the section rule and the append/move anchors derived
   from it, pure over the walk. Its flow seams (`sectionSubjectOf`,
   `cascadeDescendantsOf`) sit off the barrel on the
@@ -314,6 +333,14 @@ module, plus the cross-module invariants no single module owns.
   (the read barrel's classification half of the layer-1 identity
   surface). The auth/429 policy is phase-split, both halves justified by
   kernel facts on its docstrings.
+- `convergence.ts` — the shared async-index poll loop and fixed retry table
+  (`verifyWithinWindow`, `withVerifyWindow`, `VERIFY_RETRY_DELAYS_MS`);
+  internal seam, rides no barrel.
+- `version.ts` — the kernel version pin (`PINNED_SIYUAN_VERSION`), the narrow
+  probe verdict, and `probeKernel`; rethrows kernel errors to the caller.
+- `authLock.ts` — the auth-lock schedule (`authLockSeconds`) and the
+  consumer-side dodge reducer (`authLockDodge`, `AUTH_DODGE_THRESHOLD`,
+  `authDodgeTripped`), beside the pin.
 - `create.ts` — the guarded-create core: the mint-title judgment, the
   parent read-back, and the live-tree hpath asserts over the convergence
   window (the outcome union's arm shapes are the module docstring's).
@@ -360,14 +387,16 @@ module, plus the cross-module invariants no single module owns.
   path, on the internal allow-list.
 - `delete.ts` — the verified block/doc deletes; the doc-delete receipt
   itemizes every lost block and carries no landing judgment.
+- `index.ts` / `testing.ts` — the read and test-seam barrels described in
+  the public-API bullets above.
 - `write.ts` — the write barrel: every write verdict is a closed union
   carrying evidence, never prose (the consumer words the result),
   composed over the shared ladder declared once in `failure.ts`.
-- **Auth-lock dodge:** any authed call into an active per-IP lock re-arms
-  it — never retry into a lock; wait it out using the exported
-  `authLockSeconds` schedule and the `authLockDodge` reducer beside it
-  (the consumer's circuit breaker is that reducer plus session-lifetime
-  state).
+- **Auth-lock dodge:** any authed call into an active lock on the API-token
+  bucket for this IP re-arms it — never retry into a lock; wait it out using
+  the exported `authLockSeconds` schedule and the `authLockDodge` reducer
+  beside it (the consumer's circuit breaker is that reducer plus
+  session-lifetime state).
 - Comments carry the kernel-coupled rationale (why a pin exists, why a
   shape is safe). Keep them when editing.
 

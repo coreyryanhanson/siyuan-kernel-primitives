@@ -27,6 +27,7 @@ import {
 	causeOf,
 	refuseDrift,
 } from "../failure.js";
+import { PINNED_SIYUAN_VERSION } from "../version.js";
 
 function expectRethrown(fn: () => unknown, original: unknown) {
 	let caught: unknown;
@@ -47,9 +48,9 @@ describe("refuseDrift", () => {
 	});
 
 	it("passes a match through as undefined", () => {
-		expect(refuseDrift({ verdict: "ok", kernelVersion: "3.8.8" })).toBe(
-			undefined,
-		);
+		expect(
+			refuseDrift({ verdict: "ok", kernelVersion: PINNED_SIYUAN_VERSION }),
+		).toBe(undefined);
 	});
 });
 
@@ -72,6 +73,35 @@ describe("catchMutation", () => {
 		expect(catchMutation(new SiYuanApiError(500, 7, "boom"))).toEqual({
 			kind: "kernel-refused",
 			message: "SiYuan API error (HTTP 500, code 7: boom)",
+		});
+	});
+
+	it("carries the kernel's structured refusal reason when present", () => {
+		expect(
+			catchMutation(
+				new SiYuanApiError(200, -1, "busy", { reason: "indexUnavailable" }),
+			),
+		).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 200, code -1: busy)",
+			reason: "indexUnavailable",
+		});
+	});
+
+	it("omits the refusal reason when data is absent or malformed", () => {
+		expect(
+			catchMutation(new SiYuanApiError(200, -1, "boom", { reason: 42 })),
+		).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 200, code -1: boom)",
+		});
+		expect(catchMutation(new SiYuanApiError(200, -1, "boom", "nope"))).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 200, code -1: boom)",
+		});
+		expect(catchMutation(new SiYuanApiError(200, -1, "boom", null))).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 200, code -1: boom)",
 		});
 	});
 

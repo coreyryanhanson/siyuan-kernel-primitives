@@ -75,15 +75,13 @@
 //   and the judgment is per-touched-doc. Cross-box is policy: the flows
 //   resolve `toDocId` box-scoped before the primitive runs, so no box arm
 //   exists here.
-// - Rollback posture: the route-wide facts are `batch.ts`'s (whole-batch
-//   rollback behind HTTP code 0, the cause-free failure channel, the
-//   residue a rollback leaves). The move-specific consequences: a
-//   same-doc rollback leaves the source ids resolvable (the root never
-//   changes — self-converging on the doc's next committed write), a
-//   cross-doc one leaves wrong-root rows that resolve not-found — never
-//   a wrong block; the cause-free landing is the `nothing-moved` arm,
-//   and the heal-then-retry-once doctrine is the consumer's wording,
-//   not this module's.
+// - Rollback posture: the route-wide facts are `batch.ts`'s. The
+//   move-specific consequences: a clean rollback leaves the source ids
+//   resolvable in the blocktree immediately — same-doc or cross-doc —
+//   with SQL converging asynchronously; failed restores/index repair
+//   remain the repair-first caveat `batch.ts` names. The cause-free
+//   landing is the `nothing-moved` arm, and the retry-once doctrine is
+//   the consumer's wording, not this module's.
 // - Scale posture: move batches always take the kernel's per-op execution
 //   path (the ≥32 bulk path collects only delete ops — batch.ts — and
 //   every op of a move batch is non-delete), and each op runs

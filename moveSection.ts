@@ -44,9 +44,11 @@ export type MoveSectionKernelClient = TransactKernelClient;
  *   canonical on `failure.ts` (`KernelRefusal` /
  *   `JudgedTransportFailure`). Only `transport-unverified` carries the
  *   judged set — `movedIds` (members first, the heading last); a
- *   `kernel-refused` is the kernel's message alone and is NOT proof of
- *   non-application on the batched route.
- * - `walk-failed` — the batch acked but a post-write walk threw; recovery
+ *   `kernel-refused` carries no judged set (the message plus the optional
+ *   structured `reason`) and is NOT proof of non-application on the batched
+ *   route.
+ * - `walk-failed` — the batch acked but a post-write walk threw, or the
+ *   post-ack landed judgment itself threw on an internal invariant; recovery
  *   words the judged set, not a prefix (`failure.ts`'s
  *   `JudgedWalkFailure`). The `transact` throw is
  *   classified by `catchMutation`: auth/429 rethrow raw for the caller's

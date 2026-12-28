@@ -1,6 +1,13 @@
 // The guarded-create core — the title is judged mintable before any
 // kernel call (`mintTitleProblem`), the mint is verified by by-ID asserts
 // over the kernel-returned id (`createDocVerified`).
+//
+// `createDocWithMd` addressing refusals (3.9.1) surface through the
+// existing `kernel-refused` arm, carrying the kernel's structured `reason`
+// alongside the message: `indexUnavailable` is transient per-notebook
+// readiness (retry once `indexState` is `ready`), while `pathAmbiguous`
+// and `legacyPathUnsupported` are permanent addressing refusals
+// (re-address, do not retry).
 
 import { SiYuanApiError } from "siyuan-kernel-api";
 import type { HPathClient, SqlClient } from "./client.js";
@@ -80,8 +87,9 @@ async function verifiedRoot(
  * - `mint-title` — the title cannot mint verbatim; the flow runs the
  *   mint-title judgment itself, before any kernel call, and the problem
  *   rides as evidence (the kernel facts live on `MintTitleProblem`)
- * - `parent-missing` — parentId does not resolve to a doc row within the
- *   convergence window (a parent minted moments ago is polled, not refused)
+ * - `parent-missing` — parentId does not resolve to an addressable doc row
+ *   (present with a non-empty stored hpath) within the convergence window
+ *   (a parent minted moments ago is polled, not refused)
  * - `ghost-intermediate` — the parent was deleted or renamed between the
  *   hpath read-back and the mint (the kernel minted a ghost intermediate;
  *   the assert rides the live tree, so a rename is seen immediately)
@@ -90,7 +98,9 @@ async function verifiedRoot(
  *   title at root — unexpected kernel title normalization)
  * - `transport-unverified` — the mint's transport failed after the request
  *   may have been delivered
- * - `kernel-refused` — a synchronous kernel rejection (kernel-verbatim)
+ * - `kernel-refused` — a synchronous kernel rejection (kernel-verbatim
+ *   `message`, plus the structured addressing `reason` when the kernel
+ *   supplies one; reasons and retry posture are in the module header)
  * - `unconfirmable` — the by-ID row never converged inside the
  *   verification window; the mint may already exist
  * - `verification-failed` — a verification read itself failed; the mint
@@ -194,18 +204,19 @@ export async function createDocVerified(
 		// parentID resolves synchronously from the live tree (path.go), but
 		// the parent's index row lands via the async queue — the same lag
 		// verifiedRoot absorbs post-mint. A parent minted moments ago must
-		// be polled, not refused.
-		const parent = await verifyWithinWindow(
-			async () =>
-				(await client.query(parentLookupStmt(input.boxId, parentId)))[0],
-		);
+		// be polled, not refused — and a row without a stored hpath is not
+		// addressable yet (an empty prefix would mint at notebook root).
+		const parent = await verifyWithinWindow(async () => {
+			const row = (
+				await client.query(parentLookupStmt(input.boxId, parentId))
+			)[0];
+			const hpath = row?.hpath;
+			return typeof hpath === "string" && hpath !== "" ? hpath : undefined;
+		});
 		if (parent === undefined) {
 			return { kind: "parent-missing", parentId };
 		}
-		// Kernel invariant (3.8.8): a stored doc row's hpath is never empty
-		// (createDocsByHPath0 composes it from a leading "/" plus trimmed
-		// segments; the hidden box doc gets "/" + title).
-		storedParentHpath = String(parent.hpath ?? "");
+		storedParentHpath = parent;
 		path = `${storedParentHpath}/${title}`;
 		parentID = parentId;
 	} else {

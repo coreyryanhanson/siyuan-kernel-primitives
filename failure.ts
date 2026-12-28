@@ -30,7 +30,11 @@ import type { KernelProbeResult } from "./version.js";
 export type MutationFailure =
 	| { kind: "drift"; observed: string }
 	| { kind: "transport-unverified"; detail: string }
-	| { kind: "kernel-refused"; message: string }
+	| {
+			kind: "kernel-refused";
+			message: string;
+			reason?: string | undefined;
+	  }
 	| { kind: "verification-failed"; cause: VerificationCause; detail: string };
 
 /** The cause taxonomy over the layer-1 error classes — one arm per class,
@@ -94,8 +98,9 @@ export type JudgedTransportFailure = Extract<
 /** The post-write walk failure with the caller's judged set attached —
  * the batched route's other outcome-unknown shape: the mutation phase is
  * over (for the batched path, the batch HAS committed or rolled back per
- * the commit-wait fact) but a post-write walk threw, so the judgment is
- * missing. The judged set rides the arm — on a committed batch it is
+ * the commit-wait fact) but a post-write walk threw — or the post-ack
+ * landed judgment itself threw on an internal invariant — so the judgment
+ * is missing. The judged set rides the arm — on a committed batch it is
  * wider than the issued ids (a delete takes the closure, a move the
  * run) — so the consumer never re-derives what the transport observed.
  * Composed by the batched sequences' unverified unions (`moveSection.ts`,
@@ -139,9 +144,18 @@ export function causeOf(err: unknown): KernelCause | undefined {
 	return undefined;
 }
 
+function kernelRefusalReasonOf(err: unknown): string | undefined {
+	if (!(err instanceof SiYuanApiError)) return undefined;
+	const data = err.data;
+	if (typeof data !== "object" || data === null) return undefined;
+	const reason = (data as { reason?: unknown }).reason;
+	return typeof reason === "string" ? reason : undefined;
+}
+
 /** Mutation-phase classification: transport failures are outcome-UNKNOWN
  * (the mutation may already be applied — never "unreachable"-shaped), a
- * synchronous kernel rejection carries the kernel's message verbatim.
+ * synchronous kernel rejection carries the kernel's message verbatim and
+ * its structured `reason` when the envelope supplies one.
  * `undefined` means the error is not a flow-classifiable failure — the
  * caller rethrows it unchanged for the caller's gate (auth and rate-limit
  * ride the breaker and 429-cooldown paths there).
@@ -158,8 +172,13 @@ function mutationFailureOf(err: unknown): MutationPhaseFailure | undefined {
 	switch (cause.kind) {
 		case "transport":
 			return { kind: "transport-unverified", detail };
-		case "kernel":
-			return { kind: "kernel-refused", message: detail };
+		case "kernel": {
+			const reason = kernelRefusalReasonOf(err);
+			if (reason === undefined) {
+				return { kind: "kernel-refused", message: detail };
+			}
+			return { kind: "kernel-refused", message: detail, reason };
+		}
 		case "auth":
 		case "rate-limit":
 			return undefined;
@@ -171,8 +190,9 @@ function mutationFailureOf(err: unknown): MutationPhaseFailure | undefined {
 /** Verification-phase classification: every post-mutation read failure is
  * `verification-failed` — the mutation has already acked by the time a
  * verification read runs, so a 401/403 (token or role changed mid-flow)
- * or a 429 (the per-IP lock any client on this IP arms) leaves the write
- * APPLIED-BUT-UNJUDGED; rethrowing would let the consumer read that state
+ * or a 429 (the API-token bucket for this IP is locked and any API-token
+ * call on this IP re-arms it) leaves the write APPLIED-BUT-UNJUDGED;
+ * rethrowing would let the consumer read that state
  * as "nothing happened" and blind-retry after the lockout, duplicating
  * the write. `undefined` means rethrow.
  *

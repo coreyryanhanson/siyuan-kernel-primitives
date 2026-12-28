@@ -13,7 +13,7 @@ describe("authLockSeconds", () => {
 		}
 	});
 
-	it("locks 60s at the 6th failure — the breaker's cooldown floor", () => {
+	it("locks 60s at the 6th failure — the schedule's base lock", () => {
 		expect(authLockSeconds(6)).toBe(60);
 	});
 
@@ -77,28 +77,29 @@ describe("authLockDodge — the dodge schedule over the auth lock", () => {
 		expect(authDodgeTripped(failed(1, next))).toBe(true);
 	});
 
-	it("the cooldown floors at the kernel's first lock (60s), served value wins the max", () => {
-		// Absent Retry-After → floored at authLockSeconds(6).
+	it("the cooldown floors at the smallest post-429 lock (120s), served value wins the max", () => {
+		// Absent Retry-After → floored at authLockSeconds(7): the 429 itself
+		// extended the 6th-failure lock one generation.
 		const floored = authLockDodge(
 			fresh,
 			{ kind: "rate-limit", servedRetryAfterSeconds: undefined },
 			NOW,
 		);
-		expect(floored.cooldownUntil).toBe(NOW + 60_000);
+		expect(floored.cooldownUntil).toBe(NOW + 120_000);
 		// Served value above the floor wins.
 		const served = authLockDodge(
 			fresh,
-			{ kind: "rate-limit", servedRetryAfterSeconds: 120 },
+			{ kind: "rate-limit", servedRetryAfterSeconds: 300 },
 			NOW,
 		);
-		expect(served.cooldownUntil).toBe(NOW + 120_000);
+		expect(served.cooldownUntil).toBe(NOW + 300_000);
 		// Served value below the floor is floored up.
 		const under = authLockDodge(
 			fresh,
 			{ kind: "rate-limit", servedRetryAfterSeconds: 5 },
 			NOW,
 		);
-		expect(under.cooldownUntil).toBe(NOW + 60_000);
+		expect(under.cooldownUntil).toBe(NOW + 120_000);
 	});
 
 	it("the deadline only ever extends (monotonic max) — a call inside a lock re-arms it", () => {
@@ -122,6 +123,6 @@ describe("authLockDodge — the dodge schedule over the auth lock", () => {
 			NOW + 2_000,
 		);
 		expect(state.cooldownUntil).toBe(NOW + 1_000 + 300_000);
-		expect(firstDeadline).toBe(NOW + 60_000);
+		expect(firstDeadline).toBe(NOW + 120_000);
 	});
 });

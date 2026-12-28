@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 import { SiYuanTimeoutError } from "siyuan-kernel-api";
 import { MAX_WALK_DEPTH } from "../walk.js";
 import { insertLanded, insertVerified, newBlockIdFrom } from "../insert.js";
-import { deepChain } from "./readStub.js";
-import { okProbe, stubClient, txFor, walked } from "./writeStub.js";
+import { deepChain, walkBlock } from "./readStub.js";
+import { okProbe, stubClient, txFor } from "./writeStub.js";
 
 describe("newBlockIdFrom", () => {
 	it("decodes data[0].doOperations[0].id — the pinned transaction shape", () => {
@@ -22,7 +22,7 @@ describe("insertLanded", () => {
 	// The judgment takes whole trees, never bare sets — the tree's
 	// incompleteness fact travels with it.
 	const tree = (ids: string[], incomplete = false) => ({
-		blocks: ids.map((id) => walked(id)),
+		blocks: ids.map((id) => walkBlock(id, "p", "", "", "doc")),
 		rootId: "d-doc",
 		truncated: false,
 		incomplete,

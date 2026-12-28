@@ -6,7 +6,8 @@
 // 1. Setup pins — kernel version exactly equals the pin (accidental upgrade
 //    → red suite), teardown asserts the notebook count back to baseline
 //    (zero strays).
-// 2. Test-only raw-kernel-call helper — raw DML and bogus-token arming
+// 2. Test-only raw-kernel-call helper — raw DML, bogus-token arming, and the
+//    notebook readiness probe (getNotebookConf, not on the typed client)
 //    deliberately stay outside the typed client; every notebook/doc
 //    lifecycle call rides the typed client.
 
@@ -95,6 +96,55 @@ export async function awaitIndexed(
 	);
 }
 
+/** Poll a notebook's document-capabilities index state via raw
+ * getNotebookConf (the typed client does not expose it). `missing` and
+ * `building` are transient; `error` fails fast. */
+async function waitNotebookReady(
+	notebookId: string,
+	timeoutMs = 10_000,
+): Promise<void> {
+	await pollUntil(
+		`notebook ${notebookId} reaching indexState ready`,
+		async () => {
+			const res = await rawKernelCall("/api/notebook/getNotebookConf", {
+				notebook: notebookId,
+			});
+			if (res.status !== 200) {
+				throw new Error(
+					`getNotebookConf(${notebookId}) answered HTTP ${res.status}`,
+				);
+			}
+			const body = (res.body ?? {}) as {
+				code?: number;
+				msg?: string;
+				data?: { documentCapabilities?: { indexState?: string } };
+			};
+			if (body.code !== 0) {
+				throw new Error(
+					`getNotebookConf(${notebookId}) failed (code ${String(body.code)}): ${body.msg ?? ""}`,
+				);
+			}
+			if (body.data?.documentCapabilities === undefined) {
+				throw new Error(
+					`getNotebookConf(${notebookId}) returned no documentCapabilities — the readiness probe requires an admin (API-token) credential`,
+				);
+			}
+			const state = body.data.documentCapabilities.indexState;
+			if (state === "ready") return true;
+			if (state === "error") {
+				throw new Error(
+					`notebook ${notebookId} index failed (indexState=error)`,
+				);
+			}
+			if (state === "missing" || state === "building") return false;
+			throw new Error(
+				`notebook ${notebookId} reported unexpected indexState '${String(state)}'`,
+			);
+		},
+		timeoutMs,
+	);
+}
+
 /** Mint a fixture doc (path includes the leading `/`) and wait for the
  * blocks index — the shape every fixture case starts from. */
 export async function mintDoc(
@@ -144,6 +194,8 @@ export async function setupFixtures(): Promise<LiveFixtures> {
 	const fixtureB = await client.createNotebook(`kbpr-it-b-${stamp}`);
 	await client.openNotebook(fixtureA.id);
 	await client.openNotebook(fixtureB.id);
+	await waitNotebookReady(fixtureA.id);
+	await waitNotebookReady(fixtureB.id);
 
 	return {
 		client,

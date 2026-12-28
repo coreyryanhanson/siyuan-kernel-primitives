@@ -12,22 +12,13 @@
 // `DeleteRoutes` verbatim: one declaration, no drift surface between the
 // delete stubs; the SQL surface is covered (the internal fresh-content
 // guard's seed read rides the same index rows).
-import type { DeleteSectionKernelClient } from "../deleteSection.js";
 import { contentHash, type ServedBaseline } from "../fresh.js";
 import { walkBlockTree, type WalkedTree } from "../walk.js";
-import { deleteStub, type DeleteRoutes } from "./writeStub.js";
+import { deleteStub } from "./writeStub.js";
+
+export { deleteStub as sectionStub };
 
 export type Tree = Record<string, Record<string, unknown>[]>;
-
-export type SectionRoutes = DeleteRoutes;
-
-export function sectionStub(routes: SectionRoutes): {
-	client: DeleteSectionKernelClient;
-	batched: string[];
-	calls: { method: string; args: unknown }[];
-} {
-	return deleteStub(routes);
-}
 
 export const row = (id: string, type = "p", subType = "") => ({
 	id,
@@ -64,7 +55,7 @@ export function baseTree(): Tree {
  * convention). The throwaway stub keeps the derivation off the test's
  * own calls record (the walk is taken before the primitive runs). */
 export async function preWalk(tree: Tree = baseTree()): Promise<WalkedTree> {
-	const { client } = sectionStub({ tree });
+	const { client } = deleteStub({ tree });
 	return walkBlockTree(client, "d-doc");
 }
 

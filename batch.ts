@@ -103,10 +103,14 @@ export type TransactThenWalkOutcome =
  * speak). Below the cliff, per-op execution has a silent face of its
  * own: a delete op whose id cannot resolve is skipped behind the same
  * success ack — the sub-cliff silent no-op, read off the post-write
- * walk (the sequences' survivor arms), never off the echo. A rolled-back
- * batch can leave blocks-index residue (rows resolving not-found until a
- * committed write re-upserts them); recovery is repair-first — re-issue
- * only after a committed write has healed the tree, never by-id cleanup.
+ * walk (the sequences' survivor arms), never off the echo. A clean
+ * rollback restores the document sources and blocktree synchronously and
+ * queues the tree's SQL upsert, so SQL converges asynchronously — ids
+ * resolve immediately after the ack and no committed write is needed
+ * before a retry. A failed restore (index repair marked dirty) can still
+ * leave damaged-index residue; recovery there stays repair-first, never
+ * by-id cleanup (a by-id delete against a damaged index silently no-ops
+ * behind success).
  *
  * The HTTP body is an echo and is never trusted — `transact` surfaces it
  * as a hint, never evidence; the fresh walks are the evidence.

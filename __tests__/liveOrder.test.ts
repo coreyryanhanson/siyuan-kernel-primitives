@@ -1,7 +1,8 @@
 // Guard for the live suite's fixed order (vitest.config.ts): every live
 // file must end with an entry in INTEGRATION_ORDER, and the throttle file
 // must stay last — an unlisted live file sorts after every listed one,
-// which would run it after the throttle case armed the per-IP lock.
+// which would run it after the throttle case armed the api-token bucket's
+// IP lock.
 import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { INTEGRATION_ORDER } from "../vitest.config.js";
@@ -27,7 +28,7 @@ describe("live suite ordering", () => {
 		expect(stale, `stale entries: ${stale.join(", ")}`).toEqual([]);
 	});
 
-	it("the throttle file is last — it arms the per-IP lock", () => {
+	it("the throttle file is last — it arms the api-token bucket's IP lock", () => {
 		expect(INTEGRATION_ORDER.at(-1)).toBe("throttle.live.test.ts");
 	});
 });

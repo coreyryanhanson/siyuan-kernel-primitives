@@ -190,7 +190,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("body read", () => {
 			expect(heading.markdown).toBe("## Section head");
 			expect(sectionPara.markdown).toBe("para under section");
 			expect(list.markdown).toBe(
-				"- item one\n\n  - nested child under one\n- item two",
+				"- item one\n  - nested child under one\n- item two",
 			);
 			expect(quote.markdown).toBe("> quote line one\n> quote line two");
 			expect(code.markdown).toBe("```ts\nconst body = 1;\n```");

@@ -43,6 +43,8 @@ export type {
 	SearchBlock,
 	SearchResult,
 	SiYuanKernelClientOptions,
+	Transaction,
+	TransactionOperation,
 } from "siyuan-kernel-api";
 
 // The layer-1 classification — the class list's one home is failure.ts
