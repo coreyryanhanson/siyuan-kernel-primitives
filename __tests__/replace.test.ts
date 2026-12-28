@@ -200,11 +200,10 @@ describe("replaceSectionVerified", () => {
 		);
 		expect(methods.filter((m) => m === "transact")).toHaveLength(1);
 		expect(methods.filter((m) => m === "deleteBlock")).toEqual([]);
-		// The judgment rides the caller-held walk — the sequence's kernel
-		// walks are the insert leg's landing walk plus the batch's
-		// post-write verification walk. A regression that re-walked inside
-		// the guard — or judged over a fresh kernel walk instead of the
-		// supplied one — adds a third call here.
+		// The judgment rides the caller-held walk: the only walks are the
+		// insert leg's landing walk and the batch's post-write verification
+		// walk. An extra walk inside the guard — or a fresh kernel walk in
+		// place of the supplied one — would push this count to three.
 		expect(methods.filter((m) => m === "getChildBlocks")).toHaveLength(2);
 		expect(outcome.kind).toBe("judged");
 		if (outcome.kind !== "judged" || outcome.verdict.kind !== "replaced")

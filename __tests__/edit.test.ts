@@ -578,11 +578,11 @@ describe("editVerified", () => {
 		// A synthetic disagreement (the index read ahead of the tree): the
 		// index row already holds the post-edit content while the tree still
 		// holds the pre-write row, and the render stays empty (markdown
-		// absent from the wire on both sides). If a regression seeded the
-		// pre-write row from the index read, every watched field would equal
-		// the post-write row and the byte-different body would answer
-		// still-pre-write. The walk is the authority: the pre-write content
-		// "old" vs the stored "new" is a movement — landed.
+		// absent from the wire on both sides). The walk is the authority:
+		// seeding the pre-write row from the index read would make every
+		// watched field equal the post-write row and answer still-pre-write,
+		// so this fixture pins the walk source — the pre-write content "old"
+		// vs the stored "new" is a movement, landed.
 		const routes = {
 			tree: {
 				"d-doc": [

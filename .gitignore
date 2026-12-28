@@ -145,4 +145,4 @@ vite.config.ts.timestamp-*
 # Vitest cache
 .vitest/
 
-/.husky/_
+.husky/_

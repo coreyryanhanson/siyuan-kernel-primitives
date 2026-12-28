@@ -46,7 +46,9 @@ export type TransactKernelClient = TransactClient & ChildBlocksClient;
  * A sequence whose phase genuinely diverges declares its own union —
  * the section move's refusal family does — but the shared class is the
  * default, and a consumer keying on the batched route's retry-safety
- * posture reads these names. */
+ * posture reads these names: `refused` is provably nothing applied (safe
+ * to re-derive from fresh walks); `unverified` means a mutation ran or may
+ * have run and is not safe to re-issue. */
 export type BatchedRefusal =
 	| DriftFailure
 	| SectionRefusal

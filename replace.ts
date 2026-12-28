@@ -166,7 +166,10 @@ export type ReplaceSectionVerdict =
  * never invite a blind re-issue; `judged` is a judgment rendered, clean
  * or adverse. The per-arm membership and semantics ride the arm types
  * above (`ReplaceSectionRefusal` / `ReplaceSectionUnverified` /
- * `ReplaceSectionVerdict`). */
+ * `ReplaceSectionVerdict`). Recovery doctrine: survivors or an intact old
+ * section mean repair first, then by-id cleanup — never re-run
+ * replace-section; an absent replacement on a complete walk reads as data
+ * loss (`cascade-consumed`). */
 export type ReplaceSectionOutcome =
 	| { kind: "refused"; refusal: ReplaceSectionRefusal }
 	| { kind: "unverified"; outcome: ReplaceSectionUnverified }
