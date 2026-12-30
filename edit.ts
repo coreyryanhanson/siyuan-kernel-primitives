@@ -180,10 +180,12 @@ export function judgeEditLanded(input: {
  * discipline as MoveBlockOutcome: `judged` (with the landed verdict and
  * the post-write walk the judgment judged over — the consumer's echo
  * rides this walk, one read for verdict and outline), `drift` (checked
- * before any kernel call), `transport-unverified` (mutation phase,
- * outcome UNKNOWN — the edit may already be applied), `kernel-refused`
- * (synchronous rejection verbatim), and `verification-failed` (the
- * post-write walk read failed; the edit may already be applied).
+ * before any kernel call), `transport-unverified` (mutation phase, outcome
+ * UNKNOWN — transport failure, kernel HTTP 5xx, or 2xx without a usable
+ * success envelope; the edit may already be applied), `kernel-refused`
+ * (synchronous rejection verbatim), and
+ * `verification-failed` (the post-write walk read failed; the edit may
+ * already be applied).
  * `fresh-refused` is the internal fresh-content guard: the
  * judgment runs inside the primitive, immediately before the mutation,
  * and refuses when the target's live content diverges from the

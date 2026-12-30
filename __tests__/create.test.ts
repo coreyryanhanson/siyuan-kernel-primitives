@@ -1,410 +1,585 @@
-// Unit cases for the guarded-create core: the verified doc mint and the
-// mint-title judgment, over the stubbed kernel.
+// Unit cases for the guarded-create core: ID-addressed creation, the NodeID
+// minter, the structured failure classifier, the post-response shape guard,
+// and the blocks-index poll arms, over the stubbed kernel.
 import { describe, expect, it } from "vitest";
-import { SiYuanApiError } from "siyuan-kernel-api";
+import {
+	SiYuanApiError,
+	SiYuanAuthError,
+	SiYuanNetworkError,
+	SiYuanRateLimitError,
+	SiYuanTimeoutError,
+	type CreatedDocumentData,
+} from "siyuan-kernel-api";
+import { withVerifyWindow } from "../convergence.js";
 import {
 	createDocVerified,
-	MINT_TITLE_MAX_RUNES,
-	mintTitleProblem,
+	newDocId,
 	type CreateDocOutcome,
+	type DocumentMismatch,
 } from "../create.js";
 import { STMT_HEADS } from "../stmtKind.js";
-import { withVerifyWindow } from "../convergence.js";
-import { collapseWindow, okProbe, stubClient } from "./writeStub.js";
+import { NODE_ID } from "./nodeId.js";
+import {
+	collapseWindow,
+	createdDocumentData,
+	okProbe,
+	stubClient,
+	type CreateDocByParentParams,
+	type StubRoutes,
+} from "./writeStub.js";
+
+const base = { boxId: "nb-r", title: "Docker Networking", body: "some body" };
+const indexRow = [{ id: "row" }];
+
+function indexedQuery(stmt: string): Record<string, unknown>[] {
+	return stmt.startsWith(STMT_HEADS["root-echo"]) ? indexRow : [];
+}
+
+function stub(overrides: StubRoutes = {}) {
+	return stubClient({ query: indexedQuery, ...overrides });
+}
+
+function mintOf(calls: { method: string; args: unknown }[]) {
+	const call = calls.find((c) => c.method === "createDocByParent");
+	expect(call).toBeDefined();
+	return call!.args as CreateDocByParentParams;
+}
+
+function queries(calls: { method: string; args: unknown }[]) {
+	return calls.filter((c) => c.method === "query");
+}
+
+describe("newDocId", () => {
+	it("formats local time with zero-padded fields and a zero-padded suffix", () => {
+		const now = new Date(2024, 0, 2, 3, 4, 5);
+		expect(newDocId(now, () => 0)).toBe("20240102030405-0000000");
+		expect(newDocId(now, () => 35)).toBe("20240102030405-000000z");
+		expect(newDocId(now, () => 36)).toBe("20240102030405-0000010");
+		expect(newDocId(now)).toMatch(NODE_ID);
+	});
+
+	it("encodes the maximum suffix value", () => {
+		const now = new Date(2024, 11, 31, 23, 59, 59);
+		expect(newDocId(now, () => 36 ** 7 - 1)).toBe("20241231235959-zzzzzzz");
+	});
+});
 
 describe("createDocVerified", () => {
-	const base = { boxId: "nb-r", title: "Docker Networking", body: "some body" };
-
-	it("refuses an unmintable title before any kernel call — the flow's own judgment", async () => {
-		const { client, calls } = stubClient({
-			createError: new SiYuanApiError(400, -1, "no mint expected"),
-		});
-		// The arm shapes are pinned on mintTitleProblem below; this case
-		// carries only the flow-level fact: the refusal precedes every
-		// kernel contact, across the unmintable-title classes.
-		for (const title of ["a/b", ".", ".."]) {
+	it("refuses a trimmed-empty title before any kernel call as payload-free mint-title", async () => {
+		for (const title of ["", "   ", "\t\n"]) {
+			const { client, calls } = stub({
+				createError: new SiYuanApiError(400, -1, "no mint expected"),
+			});
 			const outcome = await createDocVerified(client, okProbe, {
 				...base,
 				title,
 			});
-			expect(outcome.kind).toBe("mint-title");
+			expect(outcome).toEqual({ kind: "mint-title" });
+			expect(calls).toEqual([]);
 		}
-		expect(calls).toEqual([]);
 	});
 
-	it("carries the kernel's structured refusal reason on kernel-refused", async () => {
-		const { client } = stubClient({
-			createError: new SiYuanApiError(200, -1, "index not ready", {
-				reason: "indexUnavailable",
-			}),
+	it("submits the root wire shape with explicit null parentID and the plain title verbatim", async () => {
+		const { client, calls } = stub();
+		const outcome: CreateDocOutcome = await createDocVerified(
+			client,
+			okProbe,
+			base,
+		);
+		const mint = mintOf(calls);
+		expect(mint).toMatchObject({
+			notebook: "nb-r",
+			parentID: null,
+			title: { format: "plain", text: "Docker Networking" },
+			markdown: "some body",
 		});
-		const outcome = await createDocVerified(client, okProbe, base);
-		expect(outcome).toEqual({
-			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 200, code -1: index not ready)",
-			reason: "indexUnavailable",
-		});
-	});
-
-	it("mints the trimmed form the judgment advises and returns the live tree's evidence", async () => {
-		const { client, calls } = stubClient({
-			getHPathByID: (id) => (id === "d-new" ? "/Docker Networking" : "/doc"),
-			query: (stmt) =>
-				stmt.startsWith(STMT_HEADS["verified-root"])
-					? [
-							{
-								id: "d-new",
-								root_id: "d-new",
-								content: "Docker Networking",
-							},
-						]
-					: [],
-		});
-		const outcome: CreateDocOutcome = await createDocVerified(client, okProbe, {
-			...base,
-			title: "  Docker Networking  ",
-		});
+		expect(Object.keys(mint).sort()).toEqual([
+			"id",
+			"markdown",
+			"notebook",
+			"parentID",
+			"title",
+		]);
+		expect(mint.id).toMatch(NODE_ID);
 		expect(outcome).toEqual({
 			kind: "created",
-			docId: "d-new",
+			docId: mint.id,
 			content: "Docker Networking",
 			hpath: "/Docker Networking",
 		});
-		const mint = calls.find((c) => c.method === "createDocWithMarkdown");
-		expect(mint?.args).toEqual({
-			notebook: "nb-r",
-			path: "/Docker Networking",
-			markdown: "some body",
-		});
-		// The verified-create re-read rides the by-ID poll loop.
-		expect(calls.filter((c) => c.method === "query").length).toBe(1);
+		const query = calls.find((c) => c.method === "query");
+		const stmt = String(query?.args);
+		expect(stmt).toContain(STMT_HEADS["root-echo"]);
+		expect(stmt).toContain(`id = '${mint.id}'`);
 	});
 
-	it("composes the submission path from the parent's stored hpath", async () => {
-		const { client, calls } = stubClient({
-			getHPathByID: (id) =>
-				id === "d-parent" ? "/Parent" : "/Parent/Docker Networking",
-			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					return [{ id: "d-parent", hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
-			},
+	it("addresses a nested parent by ID and maps the response DocumentPath", async () => {
+		const { client, calls } = stub({
+			createDocByParent: (params) => ({
+				id: params.id,
+				document: {
+					notebook: params.notebook,
+					id: params.id,
+					parentID: params.parentID,
+					path: `/Parent/${params.id}.sy`,
+					title: {
+						format: "plain",
+						text: params.title.text,
+						empty: false,
+					},
+					segments: [],
+					depth: 2,
+					displayPath: `/Parent/${params.title.text}`,
+					revision: "rev-2",
+				},
+			}),
 		});
 		const outcome = await createDocVerified(client, okProbe, {
 			...base,
 			parentId: "d-parent",
 		});
+		const mint = mintOf(calls);
+		expect(mint.parentID).toBe("d-parent");
 		expect(outcome).toEqual({
 			kind: "created",
-			docId: "d-new",
+			docId: mint.id,
 			content: "Docker Networking",
 			hpath: "/Parent/Docker Networking",
 		});
-		const mint = calls.find((c) => c.method === "createDocWithMarkdown");
-		expect(mint?.args).toMatchObject({
-			parentID: "d-parent",
-			path: "/Parent/Docker Networking",
-		});
+		// No preflight parent lookup: the only query is the index poll.
+		expect(queries(calls)).toHaveLength(1);
 	});
 
-	it("refuses a parent that does not resolve to a doc row within the window", async () => {
-		const { client, calls } = stubClient({ query: () => [] });
-		const outcome = await collapseWindow(() =>
-			createDocVerified(client, okProbe, {
-				...base,
-				parentId: "d-gone",
-			}),
-		);
-		expect(outcome).toEqual({ kind: "parent-missing", parentId: "d-gone" });
-		// The mint never fired.
-		expect(calls.some((c) => c.method === "createDocWithMarkdown")).toBe(false);
-	});
-
-	it("refuses a parent row whose stored hpath is missing or empty — never mints at root", async () => {
-		for (const row of [
-			{ id: "d-parent", content: "Parent" },
-			{ id: "d-parent", hpath: "", content: "Parent" },
-		]) {
-			const { client, calls } = stubClient({
-				query: (stmt) =>
-					stmt.startsWith(STMT_HEADS["parent-lookup"]) ? [row] : [],
-			});
-			const outcome = await collapseWindow(() =>
-				createDocVerified(client, okProbe, {
-					...base,
-					parentId: "d-parent",
-				}),
-			);
-			expect(outcome).toEqual({
-				kind: "parent-missing",
-				parentId: "d-parent",
-			});
-			expect(calls.some((c) => c.method === "createDocWithMarkdown")).toBe(
-				false,
-			);
-		}
-	});
-
-	it("polls a parent whose blocks row has not landed yet, then mints nested", async () => {
-		// The index lags a fresh doc's row; the kernel resolves the parent
-		// synchronously from the live tree, so the read must poll, not refuse.
-		// The post-mint asserts ride the live tree, so no further polls.
-		let parentReads = 0;
-		const { client, calls } = stubClient({
-			getHPathByID: (id) =>
-				id === "d-parent" ? "/Parent" : "/Parent/Docker Networking",
+	it("polls the blocks index until the row lands inside the convergence window", async () => {
+		let attempts = 0;
+		const { client, calls } = stub({
 			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					parentReads++;
-					return parentReads === 1
-						? []
-						: [{ id: "d-parent", hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
+				if (!stmt.startsWith(STMT_HEADS["root-echo"])) return [];
+				attempts += 1;
+				return attempts < 2 ? [] : indexRow;
 			},
 		});
 		const outcome = await withVerifyWindow([0, 0], () =>
-			createDocVerified(client, okProbe, {
-				...base,
-				parentId: "d-parent",
-			}),
+			createDocVerified(client, okProbe, base),
 		);
 		expect(outcome).toEqual({
 			kind: "created",
-			docId: "d-new",
+			docId: mintOf(calls).id,
 			content: "Docker Networking",
-			hpath: "/Parent/Docker Networking",
+			hpath: "/Docker Networking",
 		});
-		expect(parentReads).toBe(2); // 2 polls; the ghost assert rides the live tree
-		expect(calls.some((c) => c.method === "createDocWithMarkdown")).toBe(true);
+		expect(attempts).toBe(2);
 	});
 
-	it("refuses a ghost intermediate when the parent was renamed after the pre-mint read-back", async () => {
-		const { client } = stubClient({
-			// The live tree sees the rename immediately — an index read could
-			// serve the stale hpath on both sides and pass.
-			getHPathByID: (id) => (id === "d-parent" ? "/Renamed" : "unused"),
-			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					return [{ hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
-			},
-		});
-		const outcome = await createDocVerified(client, okProbe, {
-			...base,
-			parentId: "d-parent",
-		});
-		expect(outcome).toEqual({
-			kind: "ghost-intermediate",
-			parentId: "d-parent",
-		});
+	it("submits non-empty titles verbatim without client-side validation — kernel owns legality", async () => {
+		for (const title of ["a/b", "  padded title  "]) {
+			const { client, calls } = stub();
+			const outcome = await createDocVerified(client, okProbe, {
+				...base,
+				title,
+			});
+			expect(outcome.kind).toBe("created");
+			expect(mintOf(calls).title.text).toBe(title);
+		}
 	});
 
-	it("refuses a ghost intermediate when the parent vanished — the kernel's tree-not-found rejection", async () => {
-		const { client } = stubClient({
-			getHPathByID: () => {
-				throw new SiYuanApiError(500, -1, "tree not found");
-			},
-			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					return [{ hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
-			},
-		});
-		const outcome = await createDocVerified(client, okProbe, {
-			...base,
-			parentId: "d-parent",
-		});
-		expect(outcome).toEqual({
-			kind: "ghost-intermediate",
-			parentId: "d-parent",
-		});
-	});
-
-	it("rethrows a non-not-found parent failure into the verification fork", async () => {
-		const { client } = stubClient({
-			getHPathByID: () => {
-				throw new SiYuanApiError(500, -1, "indexing");
-			},
-			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					return [{ hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
-			},
-		});
-		const outcome = await createDocVerified(client, okProbe, {
-			...base,
-			parentId: "d-parent",
-		});
-		expect(outcome.kind).toBe("verification-failed");
-	});
-
-	it("refuses an hpath that diverges from ground truth (title normalization)", async () => {
-		const { client } = stubClient({
-			getHPathByID: (id) =>
-				id === "d-parent" ? "/Parent" : "/Parent/docker networking",
-			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["parent-lookup"])) {
-					return [{ hpath: "/Parent", content: "Parent" }];
-				}
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
-					return [
-						{
-							id: "d-new",
-							root_id: "d-new",
-							content: "Docker Networking",
-						},
-					];
-				}
-				return [];
-			},
-		});
-		const outcome = await createDocVerified(client, okProbe, {
-			...base,
-			parentId: "d-parent",
-		});
-		expect(outcome).toEqual({
-			kind: "hpath-mismatch",
-			stored: "/Parent/docker networking",
-			expected: "/Parent/Docker Networking",
-		});
-	});
-
-	it("refuses a root mint whose live hpath diverges from /title — the assert runs on both paths", async () => {
-		const { client } = stubClient({
-			getHPathByID: () => "/docker networking",
-			query: (stmt) =>
-				stmt.startsWith(STMT_HEADS["verified-root"])
-					? [
-							{
-								id: "d-new",
-								root_id: "d-new",
-								content: "Docker Networking",
-							},
-						]
-					: [],
+	it("classifies a structured none refusal with its reason, stage, and kernel msg verbatim", async () => {
+		const { client, calls } = stub({
+			createError: new SiYuanApiError(200, -1, "index not ready", {
+				reason: "indexUnavailable",
+				commitState: "none",
+				stage: "validate",
+				completed: [],
+			}),
 		});
 		const outcome = await createDocVerified(client, okProbe, base);
 		expect(outcome).toEqual({
-			kind: "hpath-mismatch",
-			stored: "/docker networking",
-			expected: "/Docker Networking",
+			kind: "create-refused",
+			reason: "indexUnavailable",
+			stage: "validate",
+			message: "index not ready",
+		});
+		expect(queries(calls)).toEqual([]);
+	});
+
+	it("falls back to the decorated layer-1 message when the kernel msg is absent", async () => {
+		const err = new SiYuanApiError(200, -1, undefined, {
+			reason: "parentUnavailable",
+			commitState: "none",
+			stage: "validate",
+			completed: [],
+		});
+		const { client } = stub({ createError: err });
+		const outcome = await createDocVerified(client, okProbe, base);
+		expect(outcome).toEqual({
+			kind: "create-refused",
+			reason: "parentUnavailable",
+			stage: "validate",
+			message: err.message,
 		});
 	});
 
-	it("reports unconfirmable when the by-ID row never converges", async () => {
-		const { client } = stubClient({ query: () => [] });
+	it("classifies a committed failure with the kernel-confirmed docId", async () => {
+		const { client, calls } = stub({
+			createError: new SiYuanApiError(200, -1, "boom", {
+				reason: "writeFailed",
+				commitState: "committed",
+				id: "d-kernel",
+				stage: "source",
+				completed: ["source"],
+			}),
+		});
+		const outcome = await createDocVerified(client, okProbe, base);
+		expect(outcome).toEqual({
+			kind: "create-committed",
+			docId: "d-kernel",
+			reason: "writeFailed",
+			stage: "source",
+			completed: ["source"],
+			message: "boom",
+		});
+		expect(queries(calls)).toEqual([]);
+	});
+
+	it("falls back to the minted ID when a committed failure carries no id", async () => {
+		const { client, calls } = stub({
+			createError: new SiYuanApiError(200, -1, "boom", {
+				reason: "writeFailed",
+				commitState: "committed",
+				stage: "source",
+				completed: ["source"],
+			}),
+		});
+		const outcome = await createDocVerified(client, okProbe, base);
+		expect(outcome).toEqual({
+			kind: "create-committed",
+			docId: mintOf(calls).id,
+			reason: "writeFailed",
+			stage: "source",
+			completed: ["source"],
+			message: "boom",
+		});
+	});
+
+	it("classifies a structured unknown failure with mintedId and runs no follow-up read", async () => {
+		const { client, calls } = stub({
+			createError: new SiYuanApiError(200, -1, "partial", {
+				reason: "writeFailed",
+				commitState: "unknown",
+				stage: "source",
+				completed: [],
+			}),
+		});
+		const outcome = await createDocVerified(client, okProbe, base);
+		expect(outcome).toEqual({
+			kind: "create-unknown",
+			mintedId: mintOf(calls).id,
+			message: "partial",
+			reason: "writeFailed",
+			stage: "source",
+			completed: [],
+		});
+		expect(queries(calls)).toEqual([]);
+	});
+
+	it("keeps committed/unknown phases when auxiliary failure fields are malformed", async () => {
+		const cases: {
+			name: string;
+			data: unknown;
+			expected: (mintedId: string) => CreateDocOutcome;
+		}[] = [
+			{
+				name: "unknown reason + missing completed",
+				data: {
+					reason: "futureReason",
+					commitState: "committed",
+					id: "d-kernel",
+					stage: "source",
+				},
+				expected: () => ({
+					kind: "create-committed",
+					docId: "d-kernel",
+					reason: null,
+					stage: "source",
+					completed: [],
+					message: "boom",
+				}),
+			},
+			{
+				name: "empty id, malformed stage, and completed",
+				data: {
+					reason: "writeFailed",
+					commitState: "committed",
+					id: "",
+					stage: 9,
+					completed: "source",
+				},
+				expected: (mintedId) => ({
+					kind: "create-committed",
+					docId: mintedId,
+					reason: "writeFailed",
+					stage: null,
+					completed: [],
+					message: "boom",
+				}),
+			},
+			{
+				name: "unknown phase with no auxiliary evidence",
+				data: { commitState: "unknown" },
+				expected: (mintedId) => ({
+					kind: "create-unknown",
+					mintedId,
+					message: "boom",
+					reason: null,
+					stage: null,
+					completed: [],
+				}),
+			},
+		];
+		for (const { name, data, expected } of cases) {
+			const { client, calls } = stub({
+				createError: new SiYuanApiError(200, -1, "boom", data),
+			});
+			const outcome = await createDocVerified(client, okProbe, base);
+			expect(outcome, name).toEqual(expected(mintOf(calls).id));
+			expect(queries(calls), name).toEqual([]);
+		}
+	});
+
+	it("classifies outcome-unknown API responses as transport-unverified with mintedId before the shape guard", async () => {
+		const errors = [
+			new SiYuanApiError(200),
+			new SiYuanApiError(500, -1, "panic", null),
+			new SiYuanApiError(502),
+			new SiYuanApiError(500, -1, "boom", {
+				reason: "writeFailed",
+				commitState: "committed",
+				id: "d-x",
+				stage: "source",
+				completed: ["source"],
+			}),
+		];
+		for (const err of errors) {
+			const { client, calls } = stub({ createError: err });
+			const outcome = await createDocVerified(client, okProbe, base);
+			expect(outcome).toEqual({
+				kind: "transport-unverified",
+				detail: err.message,
+				mintedId: mintOf(calls).id,
+			});
+			expect(queries(calls)).toEqual([]);
+		}
+	});
+
+	it("falls through to catchMutation for no-data and unrecognized rejection payloads", async () => {
+		const cases = [
+			{
+				name: "null data",
+				err: new SiYuanApiError(200, -1, "invalid id", null),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: invalid id)",
+				},
+			},
+			{
+				name: "absent data",
+				err: new SiYuanApiError(200, -1, "decode error"),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: decode error)",
+				},
+			},
+			{
+				name: "CheckReadonly data",
+				err: new SiYuanApiError(200, -1, "readonly", { closeTimeout: 5 }),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: readonly)",
+				},
+			},
+			{
+				name: "partial shape",
+				err: new SiYuanApiError(200, -1, "partial shape", {
+					reason: "invalidTitle",
+				}),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: partial shape)",
+					reason: "invalidTitle",
+				},
+			},
+			{
+				name: "unknown reason",
+				err: new SiYuanApiError(200, -1, "unknown reason", {
+					reason: "futureReason",
+					commitState: "none",
+					stage: "validate",
+					completed: [],
+				}),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: unknown reason)",
+					reason: "futureReason",
+				},
+			},
+			{
+				name: "missing stage",
+				err: new SiYuanApiError(200, -1, "missing stage", {
+					reason: "indexUnavailable",
+					commitState: "none",
+				}),
+				expected: {
+					kind: "kernel-refused",
+					message: "SiYuan API error (HTTP 200, code -1: missing stage)",
+					reason: "indexUnavailable",
+				},
+			},
+		];
+		for (const { name, err, expected } of cases) {
+			const { client, calls } = stub({ createError: err });
+			const outcome = await createDocVerified(client, okProbe, base);
+			expect(outcome, name).toEqual(expected);
+			expect(queries(calls), name).toEqual([]);
+		}
+	});
+
+	it("shape-guards a malformed 200 payload into post-commit DocumentMismatch, never a TypeError", async () => {
+		const idMismatch = (
+			mintedId: string,
+			field: "document.id" | "data.id",
+			actualId: string | null,
+		): DocumentMismatch => ({
+			kind: "document-mismatch",
+			field,
+			docId: mintedId,
+			actualId,
+		});
+		const fieldMismatch = (
+			mintedId: string,
+			field: "title.text" | "displayPath",
+		): DocumentMismatch => ({
+			kind: "document-mismatch",
+			field,
+			docId: mintedId,
+		});
+		const cases: {
+			name: string;
+			response: (params: CreateDocByParentParams) => unknown;
+			expected: (mintedId: string) => DocumentMismatch;
+		}[] = [
+			{
+				name: "non-object payload",
+				response: () => null,
+				expected: (mintedId) => idMismatch(mintedId, "document.id", null),
+			},
+			{
+				name: "missing document",
+				response: (params) => ({ id: params.id }),
+				expected: (mintedId) => idMismatch(mintedId, "document.id", null),
+			},
+			{
+				name: "non-string document.id",
+				response: (params) => {
+					const response = createdDocumentData(params);
+					return {
+						...response,
+						document: { ...response.document, id: 7 },
+					};
+				},
+				expected: (mintedId) => idMismatch(mintedId, "document.id", null),
+			},
+			{
+				name: "document.id mismatch",
+				response: (params) => {
+					const response = createdDocumentData(params);
+					return {
+						...response,
+						document: { ...response.document, id: "d-other" },
+					};
+				},
+				expected: (mintedId) => idMismatch(mintedId, "document.id", "d-other"),
+			},
+			{
+				name: "data.id mismatch",
+				response: (params) => ({
+					...createdDocumentData(params),
+					id: "d-other-data",
+				}),
+				expected: (mintedId) => idMismatch(mintedId, "data.id", "d-other-data"),
+			},
+			{
+				name: "missing title.text",
+				response: (params) => {
+					const response = createdDocumentData(params);
+					return {
+						...response,
+						document: {
+							...response.document,
+							title: { format: "plain", text: 7 },
+						},
+					};
+				},
+				expected: (mintedId) => fieldMismatch(mintedId, "title.text"),
+			},
+			{
+				name: "missing displayPath",
+				response: (params) => {
+					const response = createdDocumentData(params);
+					return {
+						...response,
+						document: { ...response.document, displayPath: undefined },
+					};
+				},
+				expected: (mintedId) => fieldMismatch(mintedId, "displayPath"),
+			},
+		];
+		for (const { name, response, expected } of cases) {
+			const { client, calls } = stub({
+				createDocByParent: (params) => response(params) as CreatedDocumentData,
+			});
+			const outcome = await createDocVerified(client, okProbe, base);
+			expect(outcome, name).toEqual(expected(mintOf(calls).id));
+			expect(queries(calls), name).toEqual([]);
+		}
+	});
+
+	it("returns IndexUnconfirmed carrying the confirmed docId, content, and hpath when the blocks row never lands", async () => {
+		const { client, calls } = stub({ query: () => [] });
 		const outcome = await collapseWindow(() =>
 			createDocVerified(client, okProbe, base),
 		);
-		expect(outcome).toEqual({ kind: "unconfirmable", returnedId: "d-new" });
-	});
-});
-
-describe("mintTitleProblem", () => {
-	it("rejects each kernel fact as its closed-union arm", () => {
-		expect(mintTitleProblem(" ")).toEqual({ kind: "empty" });
-		expect(mintTitleProblem("a/b")).toEqual({
-			kind: "slash",
-			title: "a/b",
+		expect(outcome).toEqual({
+			kind: "index-unconfirmed",
+			docId: mintOf(calls).id,
+			content: "Docker Networking",
+			hpath: "/Docker Networking",
 		});
-		// The bare dot segments are the forms path.Join cleans out of the
-		// mint address (root level collapses to "/" → empty base name → the
-		// kernel's empty-title fallback); dotted titles survive verbatim.
-		expect(mintTitleProblem(".")).toEqual({ kind: "dot-segment", title: "." });
-		expect(mintTitleProblem("..")).toEqual({
-			kind: "dot-segment",
-			title: "..",
-		});
-		expect(mintTitleProblem("a..b")).toBeUndefined();
-		expect(mintTitleProblem("...")).toBeUndefined();
-		const long = "x".repeat(513);
-		expect(mintTitleProblem(long)).toEqual({
-			kind: "too-long",
-			title: long,
-			runes: 513,
-		});
-		expect(mintTitleProblem("has\ttab")).toEqual({
-			kind: "control-chars",
-			title: "has\ttab",
-		});
-		// The kernel silently strips the Unicode line/paragraph separators
-		// (createDocWithMarkdown's base-name regex) — same refusal class.
-		expect(mintTitleProblem("a\u2028b")).toEqual({
-			kind: "control-chars",
-			title: "a\u2028b",
-		});
-		expect(mintTitleProblem("a\u2029b")).toEqual({
-			kind: "control-chars",
-			title: "a\u2029b",
-		});
+		expect(queries(calls).length).toBeGreaterThan(0);
 	});
 
-	it("accepts the exactly-512-rune boundary and plain titles", () => {
-		expect(MINT_TITLE_MAX_RUNES).toBe(512);
-		expect(mintTitleProblem("x".repeat(512))).toBeUndefined();
-		expect(mintTitleProblem("Docker Networking")).toBeUndefined();
-		expect(mintTitleProblem("R&D")).toBeUndefined();
-	});
-
-	it("trims before judging and reports rune count, not code units", () => {
-		expect(mintTitleProblem(" Docker Networking ")).toBeUndefined();
-		expect(mintTitleProblem("  ")).toEqual({ kind: "empty" });
-		const emoji = "📘".repeat(513);
-		const r = mintTitleProblem(emoji);
-		expect(r).toEqual({
-			kind: "too-long",
-			title: emoji,
-			runes: 513,
-		});
+	it("maps a failed blocks-row read to verification-failed with docId and classifies post-ack auth/rate-limit", async () => {
+		const errors = [
+			{ err: new SiYuanNetworkError(), cause: { kind: "transport" } },
+			{ err: new SiYuanTimeoutError(5000), cause: { kind: "transport" } },
+			{ err: new SiYuanAuthError(401), cause: { kind: "auth", status: 401 } },
+			{
+				err: new SiYuanRateLimitError(429, 30),
+				cause: { kind: "rate-limit", retryAfterSeconds: 30 },
+			},
+		];
+		for (const { err, cause } of errors) {
+			const { client, calls } = stub({
+				query: () => {
+					throw err;
+				},
+			});
+			const outcome = await createDocVerified(client, okProbe, base);
+			expect(outcome).toEqual({
+				kind: "verification-failed",
+				cause,
+				detail: err.message,
+				docId: mintOf(calls).id,
+			});
+		}
 	});
 });

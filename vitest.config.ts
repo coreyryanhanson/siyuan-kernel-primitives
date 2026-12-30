@@ -20,6 +20,7 @@ export const INTEGRATION_ORDER = [
 	"byId.live.test.ts",
 	"body.live.test.ts", // walk-field rendering posture + the stitch round-trip
 	"search.live.test.ts", // shared-window premise + fan-out strategy
+	"create.live.test.ts",
 	"writePins.live.test.ts",
 	"fresh.live.test.ts",
 	"move.live.test.ts",

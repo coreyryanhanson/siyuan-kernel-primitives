@@ -6,10 +6,10 @@
 // 1. Setup pins — kernel version exactly equals the pin (accidental upgrade
 //    → red suite), teardown asserts the notebook count back to baseline
 //    (zero strays).
-// 2. Test-only raw-kernel-call helper — raw DML, bogus-token arming, and the
-//    notebook readiness probe (getNotebookConf, not on the typed client)
+// 2. Test-only raw-kernel-call helper — raw DML and bogus-token arming
 //    deliberately stay outside the typed client; every notebook/doc
-//    lifecycle call rides the typed client.
+//    lifecycle call (including the typed getNotebookConf readiness probe)
+//    rides the typed client.
 
 import { SiYuanKernelClient } from "siyuan-kernel-api";
 import { sqlString } from "../../sql.js";
@@ -77,7 +77,7 @@ export async function pollUntil(
 }
 
 /** Poll the SQL blocks index until a minted doc is queryable by id — the
- * index lags createDocWithMarkdown (async index queue). */
+ * index lags document creation (async index queue). */
 export async function awaitIndexed(
 	client: SiYuanKernelClient,
 	boxId: string,
@@ -96,40 +96,24 @@ export async function awaitIndexed(
 	);
 }
 
-/** Poll a notebook's document-capabilities index state via raw
- * getNotebookConf (the typed client does not expose it). `missing` and
- * `building` are transient; `error` fails fast. */
-async function waitNotebookReady(
+/** Poll a notebook's document-capabilities index state via the typed
+ * getNotebookConf read. `missing` and `building` are transient; `error`
+ * fails fast. */
+export async function waitNotebookReady(
+	client: SiYuanKernelClient,
 	notebookId: string,
 	timeoutMs = 10_000,
 ): Promise<void> {
 	await pollUntil(
 		`notebook ${notebookId} reaching indexState ready`,
 		async () => {
-			const res = await rawKernelCall("/api/notebook/getNotebookConf", {
-				notebook: notebookId,
-			});
-			if (res.status !== 200) {
-				throw new Error(
-					`getNotebookConf(${notebookId}) answered HTTP ${res.status}`,
-				);
-			}
-			const body = (res.body ?? {}) as {
-				code?: number;
-				msg?: string;
-				data?: { documentCapabilities?: { indexState?: string } };
-			};
-			if (body.code !== 0) {
-				throw new Error(
-					`getNotebookConf(${notebookId}) failed (code ${String(body.code)}): ${body.msg ?? ""}`,
-				);
-			}
-			if (body.data?.documentCapabilities === undefined) {
+			const conf = await client.getNotebookConf(notebookId);
+			if (conf.documentCapabilities === undefined) {
 				throw new Error(
 					`getNotebookConf(${notebookId}) returned no documentCapabilities — the readiness probe requires an admin (API-token) credential`,
 				);
 			}
-			const state = body.data.documentCapabilities.indexState;
+			const state = conf.documentCapabilities.indexState;
 			if (state === "ready") return true;
 			if (state === "error") {
 				throw new Error(
@@ -194,8 +178,8 @@ export async function setupFixtures(): Promise<LiveFixtures> {
 	const fixtureB = await client.createNotebook(`kbpr-it-b-${stamp}`);
 	await client.openNotebook(fixtureA.id);
 	await client.openNotebook(fixtureB.id);
-	await waitNotebookReady(fixtureA.id);
-	await waitNotebookReady(fixtureB.id);
+	await waitNotebookReady(client, fixtureA.id);
+	await waitNotebookReady(client, fixtureB.id);
 
 	return {
 		client,

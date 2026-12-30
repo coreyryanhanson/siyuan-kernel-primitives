@@ -1,182 +1,295 @@
-// The guarded-create core — the title is judged mintable before any
-// kernel call (`mintTitleProblem`), the mint is verified by by-ID asserts
-// over the kernel-returned id (`createDocVerified`).
+// The guarded-create core — ID-addressed creation through the pinned
+// kernel's `createDocByParent`: the client mints the doc id and submits a
+// plain title; the kernel validates the title and resolves the parent under
+// its create lock, commits metadata synchronously, and returns the document
+// metadata and display-path projection.
 //
-// `createDocWithMd` addressing refusals (3.9.1) surface through the
-// existing `kernel-refused` arm, carrying the kernel's structured `reason`
-// alongside the message: `indexUnavailable` is transient per-notebook
-// readiness (retry once `indexState` is `ready`), while `pathAmbiguous`
-// and `legacyPathUnsupported` are permanent addressing refusals
-// (re-address, do not retry).
+// Trimmed-empty refusal is primitives policy: the kernel accepts an empty
+// `title.text` and substitutes a localized fallback with `Empty: true`.
+// Non-empty titles are submitted verbatim; the kernel owns every other title
+// boundary — `.`/`..`, >512 runes, invalid UTF-8, and normalization-changing
+// text reject as `invalidTitle`; non-plain formats as
+// `unsupportedTitleFormat`; the kernel never truncates or strips. `/` is
+// stored verbatim and records the document source version required for slash
+// titles; `displayPath` renders it verbatim, so consumers own any narrower
+// tool policy.
+//
+// The create lock owns parent resolution and the plan recheck
+// (`parentUnavailable`/`planChanged`). Creation gates on notebook readiness
+// under the same lock and refuses `indexUnavailable` + `commitState: "none"`
+// before any source write; the flow never polls readiness itself.
+//
+// Failure routing: structured `data.commitState` is primary (`writeFailed` can
+// occur in both phases) and carries `stage`/`completed`/`id` evidence; only
+// recognized `committed`/`unknown` phases stay authoritative when auxiliary
+// fields are malformed. Outcome-unknown responses (kernel HTTP 5xx, or 2xx
+// without a usable success envelope) ride the shared `failure.ts` classifier
+// as `transport-unverified` before the response shape guard. Unrecognized
+// payloads fall through to the shared classifier (bare HTTP 200 `code:-1`
+// rejections carry no structured data and are pre-source on the pinned
+// kernel); structured-arm `message` uses the kernel `msg` with layer-1
+// fallback. A malformed 200 success payload is post-commit `DocumentMismatch`,
+// never a raw `TypeError`. The response proves the document exists, so the
+// blocks-row poll is only the downstream SQL-index visibility guarantee
+// (`IndexUnconfirmed` on exhaustion), and neither `create-unknown` nor a
+// transport failure triggers a follow-up read.
 
-import { SiYuanApiError } from "siyuan-kernel-api";
-import type { HPathClient, SqlClient } from "./client.js";
-import { hPathByID } from "./byId.js";
+import { randomInt } from "node:crypto";
+import {
+	SiYuanApiError,
+	type CreatedDocumentData,
+	type DocumentCreateReason,
+} from "siyuan-kernel-api";
+import { rootEcho } from "./byId.js";
+import type { SqlClient } from "./client.js";
 import type { KernelProbeResult } from "./version.js";
-import { sqlString } from "./sql.js";
-import { STMT_HEADS } from "./stmtKind.js";
 import { verifyWithinWindow } from "./convergence.js";
 import {
 	catchMutation,
 	catchVerification,
 	refuseDrift,
 	type DriftFailure,
-	type MutationFailure,
-	type MutationPhaseFailure,
+	type KernelRefusal,
+	type TransportUnverified,
+	type VerificationFailed,
 } from "./failure.js";
 
 /** Structural client subset the guarded create needs (tests stub it). The
- * write entry's WriteKernelClient extends this, so the createDocWithMarkdown
- * contract is declared exactly once. The live-tree hpath read serves the
- * post-mint asserts — index reads cannot see a concurrent rename. */
-export interface CreateKernelClient extends SqlClient, HPathClient {
-	createDocWithMarkdown(params: {
+ * write entry's WriteKernelClient extends this, so the createDocByParent
+ * contract is declared exactly once. The SQL read serves only the
+ * post-create blocks-row visibility poll; the response carries the
+ * document metadata and display path (the doc id is the identity). */
+export interface CreateKernelClient extends SqlClient {
+	createDocByParent(params: {
 		notebook: string;
-		path: string;
+		parentID: string | null;
+		id: string;
+		title: { format: "plain"; text: string };
 		markdown: string;
-		parentID?: string;
-	}): Promise<string>;
+	}): Promise<CreatedDocumentData>;
 }
 
-function parentLookupStmt(boxId: string, parentId: string): string {
-	return (
-		`${STMT_HEADS["parent-lookup"]} ` +
-		`WHERE box = ${sqlString(boxId)} AND id = ${sqlString(parentId)} AND type = 'd'`
-	);
+/** Mint a document ID from the caller's local clock, shaped like the
+ * kernel's own generator (`YYYYMMDDHHMMSS-xxxxxxx`, 7 base-36 chars). The
+ * kernel validates the NodeID pattern and derives `updated` (which also
+ * feeds sibling ordering) from the first 14 characters, so the client
+ * host's clock and timezone define `updated` and ordering — client and
+ * kernel clocks must agree. The clock and suffix source are injectable for
+ * deterministic tests; production callers rely on the defaults. */
+export function newDocId(
+	now: Date = new Date(),
+	randomSuffix: () => number = () => randomInt(0, 36 ** 7),
+): string {
+	const stamp =
+		String(now.getFullYear()).padStart(4, "0") +
+		String(now.getMonth() + 1).padStart(2, "0") +
+		String(now.getDate()).padStart(2, "0") +
+		String(now.getHours()).padStart(2, "0") +
+		String(now.getMinutes()).padStart(2, "0") +
+		String(now.getSeconds()).padStart(2, "0");
+	return `${stamp}-${randomSuffix().toString(36).padStart(7, "0")}`;
 }
 
-function verifiedRootStmt(boxId: string, returnedId: string): string {
-	return (
-		`${STMT_HEADS["verified-root"]} ` +
-		`WHERE box = ${sqlString(boxId)} AND id = ${sqlString(returnedId)} AND type = 'd'`
-	);
-}
+/** Structured `commitState: "none"` refusal — provably nothing applied.
+ * `indexUnavailable` is retryable once the notebook's `indexState` is ready. */
+export type CreateRefused = {
+	kind: "create-refused";
+	reason: DocumentCreateReason;
+	stage: string;
+	message: string;
+};
 
-/** Verified-create re-reads: the kernel indexes a fresh doc asynchronously —
- * createDocWithMd resolves when the doc is in the tree, while its blocks
- * row lands via the async index queue (observed live even on an empty DB).
- * The re-reads poll the shared convergence window (convergence.ts). */
+/** Structured `commitState: "committed"` failure — the document exists
+ * under `docId` (kernel id; minted-ID fallback) and must not be
+ * blind-recreated. Recover by ID. `reason`/`stage` are `null` when
+ * unrecognized/absent; `completed` defaults to `[]`. */
+export type CreateCommitted = {
+	kind: "create-committed";
+	docId: string;
+	reason: DocumentCreateReason | null;
+	stage: string | null;
+	completed: string[];
+	message: string;
+};
 
-async function verifiedRoot(
-	kernel: CreateKernelClient,
-	boxId: string,
-	returnedId: string,
-): Promise<{ id: string; root_id: string; content: string } | undefined> {
-	// One `undefined` — row not landed yet (poll again) or window
-	// exhausted — and for the create read they collapse safely:
-	// exhaustion is exactly the flow's `unconfirmable` arm.
-	return verifyWithinWindow(async () => {
-		const rows = (await kernel.query(verifiedRootStmt(boxId, returnedId))).map(
-			(r) => ({
-				id: String(r.id),
-				root_id: String(r.root_id),
-				content: String(r.content),
-			}),
-		);
-		return rows[0];
-	});
-}
+/** Structured `commitState: "unknown"` failure — whether a source write
+ * landed is unknown. Carries the pre-submission `mintedId`; never
+ * blind-retry. `reason`/`stage` are `null` when unrecognized/absent;
+ * `completed` defaults to `[]`. */
+export type CreateUnknown = {
+	kind: "create-unknown";
+	mintedId: string;
+	message: string;
+	reason: DocumentCreateReason | null;
+	stage: string | null;
+	completed: string[];
+};
 
-/** Outcome of the guarded create, as a closed union. Success carries the
- * evidence the create echo words itself from (docId, stored title, real
- * hpath) — a docId-only return would force a second read the poll loop
- * already performed:
- * - `created` — the mint landed and every by-ID assert passed
- * - `drift` — the required probe says the kernel is drifted (checked
- *   before any kernel call)
- * - `mint-title` — the title cannot mint verbatim; the flow runs the
- *   mint-title judgment itself, before any kernel call, and the problem
- *   rides as evidence (the kernel facts live on `MintTitleProblem`)
- * - `parent-missing` — parentId does not resolve to an addressable doc row
- *   (present with a non-empty stored hpath) within the convergence window
- *   (a parent minted moments ago is polled, not refused)
- * - `ghost-intermediate` — the parent was deleted or renamed between the
- *   hpath read-back and the mint (the kernel minted a ghost intermediate;
- *   the assert rides the live tree, so a rename is seen immediately)
- * - `hpath-mismatch` — the live-tree hpath diverges from the mint address
- *   over the STORED title (parent hpath + "/" + title nested, "/" +
- *   title at root — unexpected kernel title normalization)
- * - `transport-unverified` — the mint's transport failed after the request
- *   may have been delivered
- * - `kernel-refused` — a synchronous kernel rejection (kernel-verbatim
- *   `message`, plus the structured addressing `reason` when the kernel
- *   supplies one; reasons and retry posture are in the module header)
- * - `unconfirmable` — the by-ID row never converged inside the
- *   verification window; the mint may already exist
- * - `verification-failed` — a verification read itself failed; the mint
- *   may already exist; the cause leg carries the recovery evidence */
+/** Failed post-response id/shape assert — post-commit evidence. `docId` is
+ * the minted ID the create was addressed to. An id field carries the
+ * mismatched/missing response id as `actualId` (`null` when absent or
+ * non-string); a shape field carries no id comparison. */
+export type DocumentMismatch =
+	| {
+			kind: "document-mismatch";
+			field: "document.id" | "data.id";
+			docId: string;
+			actualId: string | null;
+	  }
+	| {
+			kind: "document-mismatch";
+			field: "title.text" | "displayPath";
+			docId: string;
+	  };
+
+/** Exhausted blocks-row poll — the document exists; its SQL-index
+ * visibility is unconfirmed. Never a blind recreate; use `docId`. */
+export type IndexUnconfirmed = {
+	kind: "index-unconfirmed";
+	docId: string;
+	content: string;
+	hpath: string;
+};
+
+/** Outcome of the guarded create, as a closed union carrying the evidence
+ * the consumer words itself from. Arm shapes and kernel facts are on the
+ * module header and the arm types above / in failure.ts. */
 export type CreateDocOutcome =
 	| { kind: "created"; docId: string; content: string; hpath: string }
 	| DriftFailure
-	| MutationPhaseFailure
-	| { kind: "mint-title"; problem: MintTitleProblem }
-	| { kind: "parent-missing"; parentId: string }
-	| { kind: "ghost-intermediate"; parentId: string }
-	| { kind: "hpath-mismatch"; stored: string; expected: string }
-	| { kind: "unconfirmable"; returnedId: string }
-	| (Extract<MutationFailure, { kind: "verification-failed" }> & {
-			returnedId: string;
-	  });
+	| { kind: "mint-title" }
+	| CreateRefused
+	| CreateCommitted
+	| CreateUnknown
+	| DocumentMismatch
+	| IndexUnconfirmed
+	| (TransportUnverified & { mintedId: string })
+	| KernelRefusal
+	| (VerificationFailed & { docId: string });
 
-/** The pinned kernel facts of a mint title, judged before any kernel call:
- * the `/` path separator (the create endpoint mints a doc per path segment,
- * so a `/` in the title would mint a ghost intermediate doc) and the
- * truncation bound (longer titles are silently shortened — stored content
- * and hpath truncate consistently, so the guarded create's hpath assert
- * cannot catch it).
- * `control-chars` covers the characters the create endpoint silently
- * strips from the base name (`\t\n\r`, the Unicode line/paragraph
- * separators) plus the wider `\x00-\x1f\x7f` range as a storage-safety
- * superset. `dot-segment` covers the bare `.`/`..` forms the create
- * endpoint's `path.Join` cleans out of the mint address — at root level
- * the address collapses to `/`, the base name goes empty, and the kernel
- * substitutes its localized "Untitled" for it, a substitution the
- * title-normalization assert cannot see because both sides derive from
- * the stored title. Zero kernel calls. */
-export type MintTitleProblem =
-	| { kind: "empty" }
-	| { kind: "slash"; title: string }
-	| { kind: "dot-segment"; title: string }
-	| { kind: "too-long"; title: string; runes: number }
-	| { kind: "control-chars"; title: string };
+const DOCUMENT_CREATE_REASONS = {
+	invalidTitle: true,
+	parentUnavailable: true,
+	planChanged: true,
+	documentIDConflict: true,
+	indexUnavailable: true,
+	unsupportedTitleFormat: true,
+	writeFailed: true,
+} satisfies Record<DocumentCreateReason, true>;
 
-/** The create endpoint's title truncation bound, single-sourced for
- * consumers' wording. `normalizeDocTitle` enforces no length; 512 runes
- * is the create endpoint's own cut over the control-char-stripped base
- * name (rename and doc-validation reject longer titles instead — the
- * bound is a caller check, not a normalize rule). The bound and the cut
- * are pinned live; the superset claim (surviving titles store
- * verbatim) rides the title round-trip. */
-export const MINT_TITLE_MAX_RUNES = 512;
-
-/** Judge a mint title against the kernel facts above. `undefined` means
- * the title survives verbatim (the superset claim) — the trimmed form is
- * what the caller should mint. */
-export function mintTitleProblem(raw: string): MintTitleProblem | undefined {
-	const title = raw.trim();
-	if (title === "") return { kind: "empty" };
-	if (title.includes("/")) return { kind: "slash", title };
-	// Only the bare forms — `path.Join` cleans exactly these out of a path
-	// component position; `a..b` and `...` survive verbatim.
-	if (title === "." || title === "..") return { kind: "dot-segment", title };
-	const runes = [...title].length;
-	if (runes > MINT_TITLE_MAX_RUNES) return { kind: "too-long", title, runes };
-	// the control-char class is deliberate (storage-safety superset over
-	// the stripped set)
-	// oxlint-disable-next-line no-control-regex
-	if (/[\t\n\r\x00-\x1f\x7f\u2028\u2029]/.test(title))
-		return { kind: "control-chars", title };
-	return undefined;
+function isDocumentCreateReason(value: unknown): value is DocumentCreateReason {
+	return (
+		typeof value === "string" && Object.hasOwn(DOCUMENT_CREATE_REASONS, value)
+	);
 }
 
-/** The guarded-create core, whole: the mint-title judgment → parent
- * read-back → hpath composition → mint → by-ID asserts (the doc-row poll
- * loop, then the ghost and title-normalization asserts over live-tree
- * hpath ground truth — index reads cannot see a concurrent rename). One
- * temporal judgment about pinned kernel behavior — hpath as
- * the create endpoint's mint address, the parent baseline the ghost assert
- * is measured against, the transaction response shape — so none of it
- * stays tool-side. Classification rides the shared fork in failure.ts. */
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return undefined;
+	}
+	return value as Record<string, unknown>;
+}
+
+function stringOf(value: unknown): string | undefined {
+	return typeof value === "string" ? value : undefined;
+}
+
+function isStringArray(value: unknown): value is string[] {
+	return (
+		Array.isArray(value) && value.every((item) => typeof item === "string")
+	);
+}
+
+/** Create-specific classification for a kernel-refused mutation: structured
+ * payloads classify by `commitState`; anything else stays `kernel-refused`. */
+function createFailureOutcome(
+	err: SiYuanApiError,
+	mintedId: string,
+): CreateRefused | CreateCommitted | CreateUnknown | undefined {
+	const message = err.msg ?? err.message;
+	const record = recordOf(err.data);
+	if (record === undefined) return undefined;
+	const reason = isDocumentCreateReason(record.reason) ? record.reason : null;
+	const stage = stringOf(record.stage) ?? null;
+	const completed = isStringArray(record.completed) ? record.completed : [];
+	switch (record.commitState) {
+		case "none":
+			if (reason === null || stage === null) return undefined;
+			return {
+				kind: "create-refused",
+				reason,
+				stage,
+				message,
+			};
+		case "committed": {
+			const id = stringOf(record.id);
+			return {
+				kind: "create-committed",
+				docId: id !== undefined && id !== "" ? id : mintedId,
+				reason,
+				stage,
+				completed,
+				message,
+			};
+		}
+		case "unknown":
+			return {
+				kind: "create-unknown",
+				mintedId,
+				message,
+				reason,
+				stage,
+				completed,
+			};
+		default:
+			return undefined;
+	}
+}
+
+type GuardedCreate =
+	| { kind: "guarded"; docId: string; content: string; hpath: string }
+	| DocumentMismatch;
+
+/** Shape-guard the 200 success payload; malformed or mismatched is
+ * post-commit `DocumentMismatch`, never a raw `TypeError`. */
+function guardCreatedDocument(
+	payload: unknown,
+	mintedId: string,
+): GuardedCreate {
+	const data = recordOf(payload);
+	const document = recordOf(data?.document);
+	const documentId = stringOf(document?.id);
+	const dataId = stringOf(data?.id);
+	const title = recordOf(document?.title);
+	const content = stringOf(title?.text);
+	const hpath = stringOf(document?.displayPath);
+	const idMismatch = (
+		field: "document.id" | "data.id",
+		actualId: string | null,
+	): DocumentMismatch => ({
+		kind: "document-mismatch",
+		field,
+		docId: mintedId,
+		actualId,
+	});
+	const malformedMismatch = (
+		field: "title.text" | "displayPath",
+	): DocumentMismatch => ({
+		kind: "document-mismatch",
+		field,
+		docId: mintedId,
+	});
+	if (documentId !== mintedId)
+		return idMismatch("document.id", documentId ?? null);
+	if (dataId !== mintedId) return idMismatch("data.id", dataId ?? null);
+	if (content === undefined) return malformedMismatch("title.text");
+	if (hpath === undefined) return malformedMismatch("displayPath");
+	return { kind: "guarded", docId: documentId, content, hpath };
+}
+
+/** The guarded-create core: trimmed-empty preflight → ID mint →
+ * ID-addressed create → structured-classifier or shape guard → blocks-index
+ * visibility poll. */
 export async function createDocVerified(
 	client: CreateKernelClient,
 	probe: KernelProbeResult,
@@ -189,101 +302,41 @@ export async function createDocVerified(
 ): Promise<CreateDocOutcome> {
 	const drift = refuseDrift(probe);
 	if (drift !== undefined) return drift;
-	// The mint-title judgment re-runs here so an unguarded caller cannot
-	// mint a hazardous title; zero kernel calls, and the judged form is
-	// the exact string minted below.
-	const title = input.title.trim();
-	const problem = mintTitleProblem(title);
-	if (problem !== undefined) return { kind: "mint-title", problem };
-	// Submission path from ground truth, never predicted.
-	let path: string;
-	let parentID: string | undefined;
-	let storedParentHpath: string | undefined;
-	if (input.parentId !== undefined) {
-		const parentId = input.parentId;
-		// parentID resolves synchronously from the live tree (path.go), but
-		// the parent's index row lands via the async queue — the same lag
-		// verifiedRoot absorbs post-mint. A parent minted moments ago must
-		// be polled, not refused — and a row without a stored hpath is not
-		// addressable yet (an empty prefix would mint at notebook root).
-		const parent = await verifyWithinWindow(async () => {
-			const row = (
-				await client.query(parentLookupStmt(input.boxId, parentId))
-			)[0];
-			const hpath = row?.hpath;
-			return typeof hpath === "string" && hpath !== "" ? hpath : undefined;
-		});
-		if (parent === undefined) {
-			return { kind: "parent-missing", parentId };
-		}
-		storedParentHpath = parent;
-		path = `${storedParentHpath}/${title}`;
-		parentID = parentId;
-	} else {
-		path = `/${title}`;
-	}
-	// The mint may or may not land when the transport fails — the
-	// kernel-returned id is lost with the response.
-	let returnedId: string;
+	// Trimmed-empty is primitives policy; non-empty titles go verbatim.
+	if (input.title.trim() === "") return { kind: "mint-title" };
+	const mintedId = newDocId();
+	let payload: unknown;
 	try {
-		returnedId = await client.createDocWithMarkdown({
+		payload = await client.createDocByParent({
 			notebook: input.boxId,
-			path,
+			parentID: input.parentId ?? null,
+			id: mintedId,
+			title: { format: "plain", text: input.title },
 			markdown: input.body,
-			...(parentID !== undefined ? { parentID } : {}),
 		});
 	} catch (err) {
-		return catchMutation(err);
+		const failure = catchMutation(err);
+		if (failure.kind === "transport-unverified") {
+			return { ...failure, mintedId };
+		}
+		if (failure.kind === "kernel-refused" && err instanceof SiYuanApiError) {
+			const classified = createFailureOutcome(err, mintedId);
+			if (classified !== undefined) return classified;
+		}
+		return failure;
 	}
-	// Post-mint verification: by-ID asserts on the kernel-returned root
-	// ID — fail-loud on shape, never a by-title re-lookup; the bounded
-	// re-read absorbs the kernel's async index lag.
+	const guarded = guardCreatedDocument(payload, mintedId);
+	if (guarded.kind === "document-mismatch") return guarded;
+	const { docId, content, hpath } = guarded;
 	try {
-		const root = await verifiedRoot(client, input.boxId, returnedId);
-		if (root === undefined) {
-			return { kind: "unconfirmable", returnedId };
+		const row = await verifyWithinWindow(() =>
+			rootEcho(client, input.boxId, docId),
+		);
+		if (row === undefined) {
+			return { kind: "index-unconfirmed", docId, content, hpath };
 		}
-		if (parentID !== undefined) {
-			// The ghost assert rides the live tree (hPathByID — synchronous
-			// ground truth): a rename between the read-back and the mint is
-			// immediately visible, where an index re-read can serve the stale
-			// hpath and pass. A vanished parent rejects with the kernel's
-			// tree-not-found error, which maps to the same arm.
-			let parentHpath: string;
-			try {
-				parentHpath = await hPathByID(client, parentID);
-			} catch (err) {
-				if (err instanceof SiYuanApiError && err.msg === "tree not found") {
-					return { kind: "ghost-intermediate", parentId: parentID };
-				}
-				throw err;
-			}
-			if (parentHpath !== storedParentHpath) {
-				return { kind: "ghost-intermediate", parentId: parentID };
-			}
-		}
-		// The live-tree hpath must equal the mint address over the STORED
-		// title — fail-loud on any kernel normalization the mint-title
-		// judgment does not model.
-		const expectedHpath =
-			parentID !== undefined
-				? `${storedParentHpath}/${root.content}`
-				: `/${root.content}`;
-		const liveHpath = await hPathByID(client, returnedId);
-		if (liveHpath !== expectedHpath) {
-			return {
-				kind: "hpath-mismatch",
-				stored: liveHpath,
-				expected: expectedHpath,
-			};
-		}
-		return {
-			kind: "created",
-			docId: root.root_id,
-			content: root.content,
-			hpath: liveHpath,
-		};
+		return { kind: "created", docId, content, hpath };
 	} catch (err) {
-		return { ...catchVerification(err), returnedId };
+		return { ...catchVerification(err), docId };
 	}
 }

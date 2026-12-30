@@ -1,24 +1,19 @@
 // Helpers shared by the move live files — the per-id pins
 // (move.live.test.ts) and the batched section move's pins
 // (moveSection.live.test.ts) over the same fixture scaffold.
-import { expect } from "vitest";
+import type { SiYuanKernelClient } from "siyuan-kernel-api";
 import type { MoveVerifiedOutcome } from "../../move.js";
 import type { WalkedBlock, WalkedTree } from "../../walk.js";
-import { rawKernelCall } from "./harness.js";
 
 export const heading = (walk: WalkedBlock[], content: string): WalkedBlock =>
 	walk.find((b) => b.type === "h" && b.content === content)!;
 
-export async function setFold(blockId: string, fold: boolean): Promise<void> {
-	const res = await rawKernelCall("/api/attr/setBlockAttrs", {
-		id: blockId,
-		attrs: { fold: fold ? "1" : "" },
-	});
-	expect(res.status).toBe(200);
-	// A refused attr write answers 200 + code -1 — silently leaving every
-	// fold cell unfolded and the fold matrix passing without exercising
-	// anything; the envelope code is the refusal signal.
-	expect((res.body as { code: number } | undefined)?.code).toBe(0);
+export async function setFold(
+	client: SiYuanKernelClient,
+	blockId: string,
+	fold: boolean,
+): Promise<void> {
+	await client.setBlockAttrs(blockId, { fold: fold ? "1" : "" });
 }
 
 /** Small settle after IAL/insert writes — the fold and

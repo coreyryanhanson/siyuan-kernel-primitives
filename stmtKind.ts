@@ -1,7 +1,7 @@
 // SQL statement heads — the single home of the SELECT prefixes the
 // kernel stubs route on, one table (`STMT_HEADS`) so a head's text, its
 // kind, and the pairing between them are registered exactly once. The
-// builders (byId.ts, refs.ts, titleGuard.ts, create.ts) index the table; the
+// builders (byId.ts, refs.ts, titleGuard.ts) index the table; the
 // `./testing` classifier (`statementKind`) derives from it, so the
 // statement text stays private and a SQL rewording never re-routes a
 // downstream harness. No head is a prefix of another, so a statement's
@@ -16,8 +16,6 @@ export const STMT_HEADS = {
 	"refs-backlink": "SELECT DISTINCT root_id FROM refs WHERE def_block_id IN",
 	"referring-hpaths": "SELECT DISTINCT hpath FROM blocks WHERE root_id IN",
 	guard: "SELECT id, root_id, content, updated FROM blocks",
-	"parent-lookup": "SELECT id, hpath, content FROM blocks",
-	"verified-root": "SELECT id, root_id, content, hpath, updated FROM blocks",
 } as const;
 
 /** What a SQL statement is — the identity a test harness routes on,

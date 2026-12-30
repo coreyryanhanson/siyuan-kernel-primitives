@@ -24,6 +24,7 @@ import { moveDocVerified, moveVerified } from "../move.js";
 import { moveSectionVerified } from "../moveSection.js";
 import { replaceSectionVerified } from "../replace.js";
 import { STMT_HEADS } from "../stmtKind.js";
+import { NODE_ID } from "./nodeId.js";
 import type { WriteKernelClient } from "../write.js";
 import {
 	deleteStub,
@@ -463,46 +464,49 @@ const ARMS: ArmRow[] = [
 		name: "create — the create fails in flight (network)",
 		flow: CREATE,
 		routes: { createError: netErr },
-		outcome: UNVERIFIED,
+		outcome: { ...UNVERIFIED, mintedId: expect.stringMatching(NODE_ID) },
 	},
 	{
 		name: "create — the create fails in flight (timeout)",
 		flow: CREATE,
 		routes: { createError: timeoutErr },
-		outcome: UNVERIFIED_TIMEOUT,
+		outcome: {
+			...UNVERIFIED_TIMEOUT,
+			mintedId: expect.stringMatching(NODE_ID),
+		},
 	},
 	{
-		name: "insert — insertBlock rejects",
+		name: "insert — insertBlock rejects with HTTP 5xx",
 		flow: INSERT,
 		routes: {
 			insertError: new SiYuanApiError(500, undefined, "block not found"),
 		},
 		outcome: {
-			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 500: block not found)",
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500: block not found)",
 		},
 	},
 	{
-		name: "edit — updateBlock rejects",
+		name: "edit — updateBlock rejects with HTTP 5xx",
 		flow: EDIT,
 		routes: {
 			updateError: new SiYuanApiError(500, undefined, "block not found"),
 		},
 		outcome: {
-			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 500: block not found)",
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500: block not found)",
 		},
 	},
 	{
-		name: "moveDoc — moveDocsByID rejects",
+		name: "moveDoc — moveDocsByID rejects with HTTP 5xx",
 		flow: MOVE_DOC,
 		routes: {
 			query: () => [echoRow],
 			moveDocsError: new SiYuanApiError(500, undefined, "no such notebook"),
 		},
 		outcome: {
-			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 500: no such notebook)",
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500: no such notebook)",
 		},
 	},
 	{
@@ -517,14 +521,14 @@ const ARMS: ArmRow[] = [
 		},
 	},
 	{
-		name: "deleteDoc — removeDocByID rejects",
+		name: "deleteDoc — removeDocByID rejects with HTTP 5xx",
 		flow: DELETE_DOC,
 		routes: {
 			deleteError: new SiYuanApiError(500, undefined, "tree not found"),
 		},
 		outcome: {
-			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 500: tree not found)",
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500: tree not found)",
 		},
 	},
 	{
@@ -554,7 +558,7 @@ const ARMS: ArmRow[] = [
 		wiring: none("getChildBlocks"),
 	},
 	{
-		name: "moveSection — the transaction rejects",
+		name: "moveSection — the transaction rejects with HTTP 5xx",
 		flow: MOVE_SECTION,
 		routes: {
 			transactError: new SiYuanApiError(500, -1, "tree not found"),
@@ -562,14 +566,15 @@ const ARMS: ArmRow[] = [
 		outcome: {
 			kind: "unverified",
 			outcome: {
-				kind: "kernel-refused",
-				message: "SiYuan API error (HTTP 500, code -1: tree not found)",
+				kind: "transport-unverified",
+				detail: "SiYuan API error (HTTP 500, code -1: tree not found)",
+				judgedBlockIds: MOVED_IDS,
 			},
 		},
 		wiring: none("getChildBlocks"),
 	},
 	{
-		name: "deleteSection — the transaction rejects",
+		name: "deleteSection — the transaction rejects with HTTP 5xx",
 		flow: DELETE_SECTION,
 		routes: {
 			transactError: new SiYuanApiError(500, -1, "tree not found"),
@@ -577,16 +582,17 @@ const ARMS: ArmRow[] = [
 		outcome: {
 			kind: "unverified",
 			outcome: {
-				kind: "kernel-refused",
-				message: "SiYuan API error (HTTP 500, code -1: tree not found)",
+				kind: "transport-unverified",
+				detail: "SiYuan API error (HTTP 500, code -1: tree not found)",
+				judgedBlockIds: JUDGED_SET,
 			},
 		},
-		// Nothing landed — the unapplied write must not wear a receipt, and
-		// no verification walk runs.
+		// No ack: the whole judged set rides the transport-unverified arm,
+		// and no verification walk runs.
 		wiring: none("getChildBlocks"),
 	},
 	{
-		name: "replace — the insert leg rejects",
+		name: "replace — the insert leg rejects with HTTP 5xx",
 		flow: REPLACE,
 		routes: { insertError: new SiYuanApiError(500, undefined, "bad anchor") },
 		outcome: {
@@ -594,8 +600,8 @@ const ARMS: ArmRow[] = [
 			outcome: {
 				stage: "insert",
 				failure: {
-					kind: "kernel-refused",
-					message: "SiYuan API error (HTTP 500: bad anchor)",
+					kind: "transport-unverified",
+					detail: "SiYuan API error (HTTP 500: bad anchor)",
 				},
 			},
 		},
@@ -646,7 +652,7 @@ const ARMS: ArmRow[] = [
 		wiring: insertBeforeBatch,
 	},
 	{
-		name: "create — createDocWithMarkdown rejects synchronously",
+		name: "create — createDocByParent rejects synchronously",
 		flow: CREATE,
 		routes: { createError: new SiYuanApiError(400, -1, "bad path") },
 		outcome: {
@@ -700,11 +706,11 @@ const ARMS: ArmRow[] = [
 		},
 	},
 	{
-		name: "create — the verified-root read fails",
+		name: "create — the root-echo read fails",
 		flow: CREATE,
 		routes: {
 			query: (stmt) => {
-				if (stmt.startsWith(STMT_HEADS["verified-root"])) {
+				if (stmt.startsWith(STMT_HEADS["root-echo"])) {
 					throw netErr;
 				}
 				return [];
@@ -713,7 +719,7 @@ const ARMS: ArmRow[] = [
 		outcome: {
 			kind: "verification-failed",
 			cause: { kind: "transport" },
-			returnedId: "d-new",
+			docId: expect.stringMatching(NODE_ID),
 			detail: netErr.message,
 		},
 	},

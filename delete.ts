@@ -111,8 +111,8 @@ export function deleteLanded(input: {
  *   a tolerated vanish), so the cascade stake cannot be enumerated from
  *   complete evidence; refused before the mutation (this also makes the
  *   judgment's `absence-unconfirmed` arm unreachable here)
- * - `transport-unverified` — the delete's transport failed after the
- *   request may have been delivered
+ * - `transport-unverified` — transport failure, kernel HTTP 5xx, or 2xx
+ *   without a usable success envelope after the request may have been delivered
  * - `kernel-refused` — a synchronous kernel rejection (kernel-verbatim;
  *   on the pinned kernel, "tree not found" for an absent/stale target
  *   — the absent fall-through rides this arm by design)

@@ -69,10 +69,49 @@ describe("catchMutation", () => {
 		});
 	});
 
-	it("classifies API errors as kernel-refused with the message verbatim", () => {
-		expect(catchMutation(new SiYuanApiError(500, 7, "boom"))).toEqual({
+	it("classifies enveloped non-5xx API errors as kernel-refused with the message verbatim", () => {
+		expect(catchMutation(new SiYuanApiError(400, 7, "boom"))).toEqual({
 			kind: "kernel-refused",
-			message: "SiYuan API error (HTTP 500, code 7: boom)",
+			message: "SiYuan API error (HTTP 400, code 7: boom)",
+		});
+	});
+
+	it("classifies 2xx unusable-success API errors as transport-unverified before payload interpretation", () => {
+		expect(catchMutation(new SiYuanApiError(200))).toEqual({
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 200)",
+		});
+		expect(
+			catchMutation(
+				new SiYuanApiError(
+					200,
+					undefined,
+					"envelope data carries no notebook row",
+				),
+			),
+		).toEqual({
+			kind: "transport-unverified",
+			detail:
+				"SiYuan API error (HTTP 200: envelope data carries no notebook row)",
+		});
+	});
+
+	it("classifies kernel HTTP 5xx rejections as transport-unverified before payload interpretation", () => {
+		expect(catchMutation(new SiYuanApiError(500, 7, "boom"))).toEqual({
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500, code 7: boom)",
+		});
+		expect(catchMutation(new SiYuanApiError(502))).toEqual({
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 502)",
+		});
+		expect(
+			catchMutation(
+				new SiYuanApiError(500, -1, "boom", { reason: "writeFailed" }),
+			),
+		).toEqual({
+			kind: "transport-unverified",
+			detail: "SiYuan API error (HTTP 500, code -1: boom)",
 		});
 	});
 

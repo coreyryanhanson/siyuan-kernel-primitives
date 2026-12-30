@@ -170,8 +170,8 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						destMd: "# D\n\nd1\n\n## B\n\nb1\n\n## Z\n\nz1\n",
 						toHeading: "B",
 						prepare: async ({ src }) => {
-							if (combo.foldH) await setFold(src.id("H"), true);
-							if (combo.foldH2) await setFold(src.id("H2"), true);
+							if (combo.foldH) await setFold(client, src.id("H"), true);
+							if (combo.foldH2) await setFold(client, src.id("H2"), true);
 							if (combo.foldH || combo.foldH2) await settle();
 						},
 					});
@@ -238,7 +238,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 							fold === "none"
 								? undefined
 								: async ({ src }) => {
-										await setFold(src.id(fold), true);
+										await setFold(client, src.id(fold), true);
 										await settle();
 									},
 					});
@@ -360,7 +360,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						toHeading: "E",
 						prepare: foldE
 							? async ({ destWalk }) => {
-									await setFold(byContent(destWalk, "E").id, true);
+									await setFold(client, byContent(destWalk, "E").id, true);
 									await settle();
 								}
 							: undefined,
@@ -543,7 +543,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						destMd: "# D3\n\nd3\n\n## E\n",
 						toHeading: "E",
 						prepare: async ({ destWalk }) => {
-							await setFold(byContent(destWalk, "E").id, true);
+							await setFold(client, byContent(destWalk, "E").id, true);
 							await settle();
 							await client.insertBlock({
 								data: "ap",
@@ -634,7 +634,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						toHeading: "E",
 						prepare: foldE2
 							? async ({ destWalk }) => {
-									await setFold(byContent(destWalk, "E2").id, true);
+									await setFold(client, byContent(destWalk, "E2").id, true);
 									await settle();
 								}
 							: undefined,
@@ -684,7 +684,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						toHeading: "E",
 						prepare: foldSrcH
 							? async ({ src }) => {
-									await setFold(src.id("H"), true);
+									await setFold(client, src.id("H"), true);
 									await settle();
 								}
 							: undefined,
@@ -738,7 +738,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 					destMd: "# D\n\nd1\n\n## B\n\nb1\n\n## Z\n\nz1\n",
 					toHeading: "B",
 					prepare: async ({ destWalk }) => {
-						await setFold(byContent(destWalk, "Z").id, true);
+						await setFold(client, byContent(destWalk, "Z").id, true);
 						await settle();
 					},
 				});
@@ -810,7 +810,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						prepare:
 							leg.foldSrcH === true
 								? async ({ src }) => {
-										await setFold(src.id("H"), true);
+										await setFold(client, src.id("H"), true);
 										await settle();
 									}
 								: undefined,
@@ -923,7 +923,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 						toHeading: "E",
 						prepare: foldE
 							? async ({ destWalk }) => {
-									await setFold(byContent(destWalk, "E").id, true);
+									await setFold(client, byContent(destWalk, "E").id, true);
 									await settle();
 								}
 							: undefined,

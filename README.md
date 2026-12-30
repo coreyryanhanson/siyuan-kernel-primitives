@@ -22,9 +22,9 @@ getting them wrong means silently wrong data. This package encodes that
 knowledge as tested, version-pinned primitives:
 
 - **Doc identity is the doc id.** `hpath` is a derived display label, never an
-  address — yet the create endpoint _takes_ an hpath path. Resolving a parent by
-  id, composing the mint path, and asserting what actually landed is one
-  temporal judgment (`createDocVerified`), not three calls.
+  address. `createDocVerified` mints the NodeID and submits an ID-addressed
+  create — refused pre-mutation, created, or a post-commit/unknown failure — in
+  one call.
 - **Document order lives in the block tree, not SQL.** `blocks.sort` is a type
   weight, not document position. The only faithful structure read is a
   `getChildBlocks` walk — `walkBlockTree` does it in document order, with true
@@ -118,7 +118,9 @@ Importing `"…/write"` is a deliberate, greppable act; a read-only consumer's
 constraint is one grep away. The `"…/testing"` entry provides the SQL routing
 classifier for test stubs. Every write outcome is a closed `{ kind, …detail }`
 union — the primitive returns structured facts, and the consumer words the
-result.
+result. Transport failures, kernel HTTP 5xx responses, and 2xx responses without
+a usable success envelope classify as `transport-unverified`, since a write may
+already have landed; never blind-retry it.
 
 ### Read barrel (`siyuan-kernel-primitives`)
 
@@ -152,8 +154,8 @@ result.
 
 ### Write barrel (`siyuan-kernel-primitives/write`)
 
-- `createDocVerified` (with `mintTitleProblem`, `MINT_TITLE_MAX_RUNES`) — the
-  guarded create and its pre-mutation title judgment.
+- `createDocVerified` (with `CreateDocOutcome`) — the guarded, ID-addressed
+  create and its outcome union.
 - `editVerified`, `insertVerified` — the verified edit and insert.
 - `replaceSectionVerified`, `moveVerified`, `moveDocVerified` — the
   replace-section sequence, the two-route move dispatch (a per-id block, or a
@@ -331,25 +333,32 @@ switch (outcome.kind) {
 		/* outcome.docId, .content (stored title), .hpath */ break;
 	case "drift":
 	case "mint-title":
-	case "parent-missing":
 		/* refused before any kernel mutation */ break;
-	case "kernel-refused":
-		/* synchronous rejection — nothing was minted */ break;
-	case "ghost-intermediate":
-	case "hpath-mismatch":
-		/* the mint landed somewhere else — re-read before retrying */ break;
+	case "create-refused":
+		/* outcome.reason, .stage, .message — nothing applied; retry posture
+		   keys on the reason */ break;
+	case "create-committed":
+	case "document-mismatch":
+	case "index-unconfirmed":
+		/* the document exists under docId (document-mismatch adds field, plus
+		   actualId on id fields; index-unconfirmed carries the unconfirmed row) */
+		break;
+	case "create-unknown":
 	case "transport-unverified":
-	case "unconfirmable":
+		/* may already exist (mintedId) — never blind-retry */ break;
+	case "kernel-refused":
+		/* unstructured kernel rejection — no commit phase evidence */ break;
 	case "verification-failed":
-		/* may already exist — do NOT retry blindly */ break;
+		/* post-ack poll read failed; docId exists — never blind-retry */ break;
 }
 ```
 
-The primitive reads the parent back, mints, then re-reads: ghost intermediates
-(parent deleted/renamed mid-flight), kernel title normalization, and
-unconfirmable/`hpath-mismatch` verification all come back as typed refusals, not
-happy-path lies. On a transport failure the doc may already exist — the outcome
-says so, and blind retry is on you to rule out.
+The flow refuses a trimmed-empty title (`mint-title`) and submits every other
+title verbatim. Kernel facts and arm shapes live on `create.ts`.
+
+Because the client mints the NodeID, its timestamp prefix defines `updated` and
+drives sibling ordering; the caller's clock and timezone must agree with the
+kernel's.
 
 ### Insert a block — with a caller-derived anchor
 
@@ -546,10 +555,10 @@ Re-pinning is a checklist, not a version bump: stage the `PINNED_SIYUAN_VERSION`
 bump on the branch so the exact-match live harness accepts it, then run this
 repo's live integration suite
 (`SIYUAN_INTEGRATION=1 SIYUAN_BASE_URL=… SIYUAN_API_TOKEN=…`) against it — it
-falsifies the walk shape, title storage, by-ID reads, verify loops, and the
-auth-lock schedule live. The same run confirms the per-id delete premise: a
-missing block target still rejects synchronously, never a silent no-op behind
-HTTP success.
+falsifies the walk shape, title storage, ID-addressed create contract, by-ID
+reads, verify loops, and the auth-lock schedule live. The same run confirms the
+per-id delete premise: a missing block target still rejects synchronously, never
+a silent no-op behind HTTP success.
 
 ## Client
 

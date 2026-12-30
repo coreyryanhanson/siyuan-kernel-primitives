@@ -154,10 +154,15 @@ export type {
 	ReplaceSectionVerdict,
 } from "./replace.js";
 
-// The guarded-create core.
-export {
-	MINT_TITLE_MAX_RUNES,
-	createDocVerified,
-	mintTitleProblem,
+// The guarded-create core — ID-addressed create; every failure arm
+// carries its commit phase and the evidence the consumer words itself
+// from (see create.ts for the kernel facts).
+export { createDocVerified } from "./create.js";
+export type {
+	CreateDocOutcome,
+	CreateRefused,
+	CreateCommitted,
+	CreateUnknown,
+	DocumentMismatch,
+	IndexUnconfirmed,
 } from "./create.js";
-export type { CreateDocOutcome, MintTitleProblem } from "./create.js";

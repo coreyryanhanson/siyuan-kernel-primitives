@@ -680,7 +680,7 @@ describe("moveBlockCore — the per-id route's core", () => {
 
 	it("classifies a synchronous kernel rejection verbatim", async () => {
 		const { client, calls } = stubClient({
-			moveError: new SiYuanApiError(500, -1, "Cannot move to this location"),
+			moveError: new SiYuanApiError(200, -1, "Cannot move to this location"),
 		});
 		const outcome = await moveBlockCore(client, {
 			blockId: "m",
@@ -695,7 +695,7 @@ describe("moveBlockCore — the per-id route's core", () => {
 			kind: "kernel-refused",
 			anchor: moveAfterP1,
 			message:
-				"SiYuan API error (HTTP 500, code -1: Cannot move to this location)",
+				"SiYuan API error (HTTP 200, code -1: Cannot move to this location)",
 		});
 		// A refusal fires no post-move verification reads.
 		expect(calls.some((c) => c.method === "getChildBlocks")).toBe(false);
@@ -739,8 +739,8 @@ describe("moveDocVerified", () => {
 
 	it("refuses not-in-source when the scoping read names no row — before any mutation", async () => {
 		const { client, calls } = stubClient();
-		// The scoping read polls the convergence window (create-parity); the
-		// refusal path pays the poll, so the suite collapses it.
+		// The scoping read polls the shared convergence window; the refusal
+		// path pays the poll, so the suite collapses it.
 		const outcome = await withVerifyWindow([0], () =>
 			moveDocVerified(client, okProbe, {
 				...docInput,
@@ -1100,9 +1100,9 @@ describe("moveVerified", () => {
 		expect(outcome).toEqual({
 			kind: "per-id",
 			outcome: {
-				kind: "kernel-refused",
+				kind: "transport-unverified",
 				anchor: { kind: "move", previousID: "b1", at: "section-end" },
-				message:
+				detail:
 					"SiYuan API error (HTTP 500, code -1: Cannot move to this location)",
 			},
 		});

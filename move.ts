@@ -193,8 +193,9 @@ export function verifyMoveLanded(input: {
  *   post-derivation arms; each carries the `anchor` the move issued, so
  *   the consumer's failure ladder spreads the verdict's anchor instead of
  *   a pre-derived one (the drift arm precedes the derivation and carries
- *   none). A transport failure is never renderable as "unreachable"; a
- *   kernel refusal is kernel-verbatim (e.g. the ancestor-move class,
+ *   none). A transport failure, kernel HTTP 5xx, or 2xx without a usable
+ *   success envelope is never renderable as "unreachable"; a kernel refusal is
+ *   kernel-verbatim (e.g. the ancestor-move class,
  *   rejected synchronously with no pre-check); a verification failure
  *   means the move may already be applied — the cause leg carries the
  *   recovery evidence */
@@ -454,7 +455,8 @@ export type MoveDocLandedOutcome =
  * whose hpath evidence the echo consumes), `not-in-source` (pre-mutation
  * scoping refusal: docId names no doc row of the claimed notebook in the
  * blocks index), `drift` (checked before any kernel call),
- * `transport-unverified` (mutation phase, outcome UNKNOWN),
+ * `transport-unverified` (mutation phase, outcome UNKNOWN — transport
+ * failure, kernel HTTP 5xx, or 2xx without a usable success envelope),
  * `kernel-refused` (synchronous rejection verbatim — the ancestor-move
  * class (its identity member, fromID ≡ toID, included) and the depth cap
  * reject synchronously, no pre-check), and `verification-failed` (the

@@ -41,18 +41,6 @@ async function insertDom(data: string, previousID?: string): Promise<string> {
 	return id;
 }
 
-/** Set doc-root IAL attrs — the state the UI's YAML frontmatter editing
- * lands at (doc-level tags/custom-* ride IAL into the index). The raw
- * route: layer 1 carries no attr endpoint. */
-async function setDocAttrs(
-	id: string,
-	attrs: Record<string, string>,
-): Promise<void> {
-	const res = await rawKernelCall("/api/attr/setBlockAttrs", { id, attrs });
-	expect(res.status).toBe(200);
-	expect(res.body).toMatchObject({ code: 0 });
-}
-
 describe.skipIf(!INTEGRATION || TOKEN === "")("body read", () => {
 	let fixtures: LiveFixtures;
 	let client: SiYuanKernelClient;
@@ -269,7 +257,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("body read", () => {
 			);
 			// The UI's frontmatter editing lands as doc-root IAL (tags and
 			// custom-* ride IAL into the index) — seed that state directly.
-			await setDocAttrs(docId, {
+			await client.setBlockAttrs(docId, {
 				tags: "fmtag1,fmtag2",
 				"custom-fmkey": "fmvalue",
 			});

@@ -1,7 +1,7 @@
-// Live write-primitive pins — the guarded-create core, the verdict
-// classifications, and the landed judgments, each falsified directly against
-// the real pinned kernel, not only transitively through a consumer's tool
-// tests. Opt-in with SIYUAN_INTEGRATION=1, never in CI.
+// Live write-primitive pins — the title-guard round-trip, verdict
+// classifications, landed edit/insert judgments, and the SQL-DML pin, each
+// falsified directly against the real pinned kernel, not only transitively
+// through a consumer's tool tests. Opt-in with SIYUAN_INTEGRATION=1, never in CI.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SiYuanKernelClient } from "siyuan-kernel-api";
@@ -9,13 +9,9 @@ import {
 	blockInDoc,
 	findTitleMatches,
 	probeKernel,
-	rootEcho,
 	type KernelProbeResult,
 } from "siyuan-kernel-primitives";
-import {
-	createDocVerified,
-	editVerified,
-} from "siyuan-kernel-primitives/write";
+import { editVerified } from "siyuan-kernel-primitives/write";
 import { insertLanded, newBlockIdFrom } from "../../insert.js";
 import { judgeEditLanded } from "../../edit.js";
 import { sectionOf } from "../../placement.js";
@@ -26,13 +22,13 @@ import {
 	INTEGRATION,
 	LIVE_TIMEOUT,
 	TOKEN,
-	awaitIndexed,
 	mintDoc,
 	pollUntil,
 	rawKernelCall,
 	setupFixtures,
 	type LiveFixtures,
 } from "./harness.js";
+import { expectCreated } from "./writeHelpers.js";
 
 describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 	let fixtures: LiveFixtures;
@@ -55,83 +51,6 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 	}, LIVE_TIMEOUT);
 
 	// -------------------------------------------------------------------
-	// Guarded-create core
-	// -------------------------------------------------------------------
-
-	it(
-		"createDocVerified mints and its poll loop certifies the landed doc",
-		async () => {
-			const result = await createDocVerified(client, probe, {
-				boxId,
-				title: "verified create live",
-				body: "verified body",
-			});
-			expect(result.kind).toBe("created");
-			if (result.kind !== "created") return;
-			// The success evidence is what the create echo words itself from.
-			expect(result.content).toBe("verified create live");
-			expect(result.hpath).toBe("/verified create live");
-			// The certifying read rides the same pinned doc-row shape the poll
-			// loop asserted: rootEcho must carry the minted docId.
-			const echo = await rootEcho(client, boxId, result.docId);
-			expect(echo).toEqual({
-				docId: result.docId,
-				title: result.content,
-				hpath: result.hpath,
-			});
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
-		"nested create rides the live parent read-back and the hpath ground-truth assert",
-		async () => {
-			const parent = await mintDoc(
-				client,
-				boxId,
-				"/nested parent live",
-				"# nested parent live\n\nparent body\n",
-			);
-			const parentEcho = await client.query(
-				`SELECT hpath FROM blocks WHERE id = ${sqlString(parent)}`,
-			);
-			const parentHpath = String(parentEcho[0]!.hpath);
-			const result = await createDocVerified(client, probe, {
-				boxId,
-				title: "nested child live",
-				body: "child body",
-				parentId: parent,
-			});
-			expect(result.kind).toBe("created");
-			if (result.kind !== "created") return;
-			// The composed path was the parent's REAL hpath (read back from the
-			// kernel, never predicted), and the stored hpath matches it.
-			expect(parentHpath).toBe("/nested parent live");
-			expect(result.hpath).toBe(`${parentHpath}/nested child live`);
-			expect(result.hpath).toBe("/nested parent live/nested child live");
-			expect(result.content).toBe("nested child live");
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
-		"a drifted probe refuses before any kernel call — the drift refusal lives beside the pin",
-		async () => {
-			const drifted: KernelProbeResult = {
-				verdict: "drift",
-				kernelVersion: "9.9.9-drifted",
-			};
-			const result = await createDocVerified(client, drifted, {
-				boxId,
-				title: "never minted",
-				body: "never minted",
-			});
-			expect(result).toEqual({ kind: "drift", observed: "9.9.9-drifted" });
-		},
-		LIVE_TIMEOUT,
-	);
-
-	// -------------------------------------------------------------------
 	// Title-guard round-trip
 	// -------------------------------------------------------------------
 
@@ -139,13 +58,11 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 		"adversarial titles mint, store verbatim, and re-find through the guard legs (blocks.content stores them unescaped)",
 		async () => {
 			for (const title of ["A & B", 'say "hi"', "it's fine"]) {
-				const result = await createDocVerified(client, probe, {
+				const result = await expectCreated(client, probe, {
 					boxId,
 					title,
 					body: `body of ${title}`,
 				});
-				expect(result.kind).toBe("created");
-				if (result.kind !== "created") return;
 				expect(result.content).toBe(title);
 				// The exact guard leg re-finds the minted doc with the stored
 				// form verbatim — `"` and `&` unescaped, `'` never a numeric
@@ -160,103 +77,11 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 	);
 
 	it(
-		"the exactly-512-rune boundary mints verbatim — the create endpoint stores and addresses it unchanged",
-		async () => {
-			// The live pin for the superset claim: a title AT the bound mints
-			// and stores verbatim, and the guard re-finds it by the stored form.
-			const boundary = "x".repeat(512);
-			const result = await createDocVerified(client, probe, {
-				boxId,
-				title: boundary,
-				body: "boundary body",
-			});
-			expect(result.kind).toBe("created");
-			if (result.kind !== "created") return;
-			expect(result.content).toBe(boundary);
-			expect(result.hpath).toBe(`/${boundary}`);
-			const matches = await findTitleMatches(client, boxId, boundary);
-			expect(matches.kind).toBe("duplicate");
-			expect(matches.rows[0]!.root_id).toBe(result.docId);
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
-		"the create endpoint silently shortens an over-long title — stored content and hpath both truncate to the 512-rune prefix",
-		async () => {
-			// The create endpoint truncates the base name to 512 runes before
-			// composing the hpath, so the guarded create's hpath assert cannot
-			// catch an over-long title — the kernel fact the `too-long` mint
-			// refusal models. The flow refuses pre-mint, so this pin reaches
-			// the endpoint directly.
-			const docId = await client.createDocWithMarkdown({
-				notebook: boxId,
-				path: `/${"y".repeat(513)}`,
-				markdown: "overlong body",
-			});
-			await awaitIndexed(client, boxId, docId);
-			expect(await rootEcho(client, boxId, docId)).toEqual({
-				docId,
-				title: "y".repeat(512),
-				hpath: `/${"y".repeat(512)}`,
-			});
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
-		"the create endpoint silently strips control characters from the base name — the stored title is the stripped form",
-		async () => {
-			// The kernel strips tabs, newlines and the Unicode line/paragraph
-			// separators out of the base name before minting — the kernel fact
-			// the `control-chars` mint refusal models (one mint pins the tab
-			// and the line separator together).
-			const docId = await client.createDocWithMarkdown({
-				notebook: boxId,
-				path: "/tab\tsep\u2028para",
-				markdown: "stripped body",
-			});
-			await awaitIndexed(client, boxId, docId);
-			expect(await rootEcho(client, boxId, docId)).toEqual({
-				docId,
-				title: "tabseppara",
-				hpath: "/tabseppara",
-			});
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
-		"the create endpoint cleans a bare dot segment out of the mint address — the stored title is substituted, never the requested form",
-		async () => {
-			// path.Join(dir, "..") cleans the component out of the mint
-			// address, the base name goes empty, and the kernel substitutes its
-			// empty-title fallback (Conf.Language(16), locale-dependent —
-			// asserted as a substitution fact, not a string). The stored title
-			// and hpath stay mutually consistent, so the guarded create's
-			// title-normalization assert cannot see it — the kernel fact the
-			// `dot-segment` mint refusal models. The flow refuses pre-mint, so
-			// this pin reaches the endpoint directly.
-			const docId = await client.createDocWithMarkdown({
-				notebook: boxId,
-				path: "/..",
-				markdown: "dot-segment body",
-			});
-			await awaitIndexed(client, boxId, docId);
-			const echoed = await rootEcho(client, boxId, docId);
-			expect(echoed).toBeDefined();
-			expect(echoed!.title).not.toBe("..");
-			expect(echoed!.hpath).toBe(`/${echoed!.title}`);
-		},
-		LIVE_TIMEOUT,
-	);
-
-	it(
 		"findTitleMatches classifies near for a separator variant and clear for a foreign box",
 		async () => {
 			// Near: the stored "guard separator live" matches the separator
 			// variants of the hyphenated query.
-			await createDocVerified(client, probe, {
+			await expectCreated(client, probe, {
 				boxId,
 				title: "guard separator live",
 				body: "x",
@@ -271,13 +96,11 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 			// Foreign box: the same title minted in fixtureB never surfaces in
 			// fixtureA's guard read — the `WHERE box = …` scoping is the
 			// signature's required input.
-			const other = await createDocVerified(client, probe, {
+			const other = await expectCreated(client, probe, {
 				boxId: fixtures.notebookIds.fixtureB,
 				title: "guard separator live",
 				body: "x",
 			});
-			expect(other.kind).toBe("created");
-			if (other.kind !== "created") return;
 			const foreign = await findTitleMatches(
 				client,
 				boxId,
@@ -310,6 +133,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/edit verify live",
 				"# edit verify live\n\noriginal body\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(String(docId))} AND type = 'p' LIMIT 1`,
 			);
@@ -357,6 +181,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/edit preserve live",
 				"# edit preserve live\n\nbefore body\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(String(docId))} AND type = 'p' LIMIT 1`,
 			);
@@ -421,6 +246,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/concurrent move live",
 				"# concurrent move live\n\nbody to move\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(String(docId))} AND type = 'p' LIMIT 1`,
 			);
@@ -485,6 +311,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/edit level live",
 				"# edit level live\n\n## demote target\n\nbody\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(docId)} AND type = 'h' AND subtype = 'h2'`,
 			);
@@ -524,6 +351,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/edit checkbox live",
 				"# edit checkbox live\n\n- [ ] spike task\n- plain sibling\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(docId)} AND type = 'i' AND subtype = 't'`,
 			);
@@ -567,6 +395,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 				"/edit ial live",
 				"# edit ial live\n\nplain body\n",
 			);
+			// pi-lens-ignore: sql-injection
 			const rows = await client.query(
 				`SELECT id FROM blocks WHERE root_id = ${sqlString(docId)} AND type = 'p'`,
 			);
@@ -600,11 +429,9 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 			// The gate for the limit side: the attrs layer and the blocks.ial
 			// column never gain the key — setBlockAttrs state is invisible to
 			// the comparison and unreachable from the edit flow's route.
-			const attrs = await rawKernelCall("/api/attr/getBlockAttrs", {
-				id: paraId,
-			});
-			const attrData = attrs.body as { data: Record<string, string> };
-			expect(Object.keys(attrData.data).sort()).toEqual(["id", "updated"]);
+			const attrs = await client.getBlockAttrs(paraId);
+			expect(Object.keys(attrs).sort()).toEqual(["id", "updated"]);
+			// pi-lens-ignore: sql-injection
 			const ial = await client.query(
 				`SELECT ial FROM blocks WHERE id = ${sqlString(paraId)}`,
 			);
@@ -633,6 +460,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")("write primitives", () => {
 			// wait for it to carry the doomed para before deleting it.
 			let doomedId = "";
 			await pollUntil("index carrying the doomed para", async () => {
+				// pi-lens-ignore: sql-injection
 				const rows = await client.query(
 					`SELECT id, content FROM blocks WHERE root_id = ${sqlString(docId)} AND type = 'p'`,
 				);

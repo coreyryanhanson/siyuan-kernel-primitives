@@ -4,23 +4,50 @@
 
 ### Breaking Changes
 
-- **Node floor raised to 22.22.1** — Node 20 is past end of life (April 2026),
-  and the dev toolchain requires 22.22.1.
+- **Node floor raised to 22.22.1** — Node 20 is past end of life (April 2026).
+- **Kernel pin moved to SiYuan 3.9.1** — 3.8.8 drifts and writes refuse; built
+  on `siyuan-kernel-api` 0.8.0.
+- **`createDocVerified` is now ID-addressed** — creates through
+  `createDocByParent` with a client-minted NodeID on SiYuan 3.9.1. Added
+  `create-refused`, `create-committed`, `create-unknown`, `document-mismatch`,
+  `index-unconfirmed`; removed `parent-missing`, `ghost-intermediate`,
+  `hpath-mismatch`, `unconfirmable`. `mint-title` is payload-free,
+  `verification-failed` carries `docId`, `transport-unverified` carries
+  `mintedId`, and `document-mismatch` carries `field`/`docId` (plus `actualId`
+  on id mismatches). The title guard (`mintTitleProblem`,
+  `MINT_TITLE_MAX_RUNES`, `MintTitleProblem`) is removed; only trimmed-empty
+  titles are refused client-side. The caller's clock and timezone must match the
+  kernel's, since the minted NodeID's timestamp defines `updated` and sibling
+  ordering.
+- **Write failures on HTTP 5xx and unusable 2xx now classify as
+  `transport-unverified`** — verified write flows treat them as outcome-unknown
+  before payload interpretation; batched routes attach their judged set.
+- **`StatementKind` shrunk** — `parent-lookup` and `verified-root` removed from
+  `STMT_HEADS` and the `./testing` union.
 
 ### Added
 
-- `kernel-refused` verdicts carry the kernel's structured `reason` when supplied
-  (e.g. `createDocWithMd`'s `indexUnavailable`).
-- The read barrel now re-exports `Transaction` and `TransactionOperation`,
-  completing the layer-1 identity surface for consumers typing against the write
-  client.
+- The read barrel re-exports the layer-1 document-addressing and block-attribute
+  types (`BlockAttrPatch`, `BlockAttrs`, `CreatedDocumentData`,
+  `DocumentCapabilities`, `DocumentCreateReason`, `DocumentCreateCommitState`,
+  `DocumentCreateFailure`, `DocumentPath`, `DocumentPathSegment`,
+  `DocumentTitle`, `DocumentTitleFormat`, `NotebookConfData`) plus `Transaction`
+  and `TransactionOperation`; the write barrel exports `CreateRefused`,
+  `CreateCommitted`, `CreateUnknown`, `DocumentMismatch`, and
+  `IndexUnconfirmed`.
+- `kernel-refused` verdicts carry the kernel's structured `reason`.
 
 ### Changed
 
-- `createDocVerified` refuses `parent-missing` when a parent row exists but has
-  no stored `hpath`, rather than minting at notebook root.
-- **Kernel pin moved to SiYuan 3.9.1** — 3.8.8 drifts and writes refuse; built
-  on `siyuan-kernel-api` 0.7.0.
+- **`createDocVerified` routes failures by kernel `commitState`** — `none`,
+  `committed`, or `unknown`, with outcome-unknown responses deferred to the
+  shared classifier before the 200 shape guard. `committed`/`unknown` stay
+  authoritative with malformed auxiliary fields; malformed `none` payloads fall
+  through to `kernel-refused`; index poll exhaustion reports
+  `index-unconfirmed`.
+- **`createDocVerified` leaves notebook readiness to callers** — a
+  `commitState: "none"` rejection with reason `indexUnavailable` returns
+  `create-refused`; callers retry once `indexState` is ready.
 - **Auth-lock dodge cooldown floor corrected** — `authLockDodge` now floors at
   `authLockSeconds(7)` (120s), not `authLockSeconds(6)` (60s).
 

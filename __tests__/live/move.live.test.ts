@@ -330,7 +330,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 				});
 				expect(u.kind).toBe("judged");
 				const folded = await mkCallout("Move F");
-				await setFold(folded.empty, true);
+				await setFold(client, folded.empty, true);
 				const srcF = await mint("folded");
 				const f = await runBlockMove({
 					blockId: srcF.filler,
@@ -370,7 +370,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 				);
 				const pre = await walkBlockTree(client, docId);
 				const alpha = heading(pre.blocks, "Alpha");
-				await setFold(alpha.id, true);
+				await setFold(client, alpha.id, true);
 				const paraTwo = pre.blocks.find((b) => b.content === "para-two")!;
 				await client.moveBlock({ id: alpha.id, previousID: paraTwo.id });
 				const post = await walkBlockTree(client, docId);
@@ -416,7 +416,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 				// Folded: the anchor's stated contract ("lands directly after
 				// this block") is not honored — the landing redirects past the
 				// section's last member.
-				await setFold(alpha.id, true);
+				await setFold(client, alpha.id, true);
 				await client.moveBlock({ id: paraTwo.id, previousID: alpha.id });
 				let post = await walkBlockTree(client, docId);
 				expect(post.blocks.map((b) => b.content)).toEqual([
@@ -430,7 +430,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 				// again unfolded.
 				const beta = heading(pre.blocks, "Beta");
 				await client.moveBlock({ id: paraTwo.id, previousID: beta.id });
-				await setFold(alpha.id, false);
+				await setFold(client, alpha.id, false);
 				await client.moveBlock({ id: paraTwo.id, previousID: alpha.id });
 				post = await walkBlockTree(client, docId);
 				expect(post.blocks.map((b) => b.content)).toEqual([

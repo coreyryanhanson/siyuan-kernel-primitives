@@ -83,7 +83,7 @@
 		"url": "git+https://github.com/coreyryanhanson/siyuan-kernel-primitives.git"
 	},
 	"dependencies": {
-		"siyuan-kernel-api": "0.7.0"
+		"siyuan-kernel-api": "0.8.0"
 	},
 	"devDependencies": {
 		"@types/node": "22.20.2",

@@ -1,8 +1,7 @@
 // The async-index convergence window — one home for the fixed retry
 // table and the poll loop every index read that must survive the index's
-// async lag runs: post-write re-reads AND the flows' pre-mutation
-// scoping reads (the create flow's pre-mint parent lookup, the doc-move's
-// scoping read). Leaf module: no imports, so the flow modules can depend
+// async lag runs: post-write re-reads AND the doc-move's pre-mutation
+// scoping read. Leaf module: no imports, so the flow modules can depend
 // on it without an edge between them.
 
 /** Post-mutation async-index convergence window: the blocks index

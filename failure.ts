@@ -21,12 +21,12 @@ import {
 import type { KernelProbeResult } from "./version.js";
 
 /** The four pre-judgment failure arms every verified mutation outcome
- * union carries (insert, edit, block/doc move, block delete,
- * replace-section) — the policy
- * over them lives beside their producers (`refuseDrift`,
+ * union carries — policy lives beside their producers (`refuseDrift`,
  * `mutationFailureOf`, `verificationFailureOf`). Composed by each union so
- * a new arm fails typecheck once — in the consumer's single failure-ladder
- * mapper — instead of per flow. */
+ * a new arm fails typecheck once in the consumer's failure-ladder mapper.
+ * `transport-unverified` covers transport failures, kernel HTTP 5xx, and 2xx
+ * without a usable success envelope — all outcome-unknown, never
+ * blind-retried. */
 export type MutationFailure =
 	| { kind: "drift"; observed: string }
 	| { kind: "transport-unverified"; detail: string }
@@ -66,11 +66,10 @@ export type VerificationCause = KernelCause;
  * by the flows that cannot take the whole ladder. */
 export type DriftFailure = Extract<MutationFailure, { kind: "drift" }>;
 
-/** The mutation-phase arms on their own — the shape `catchMutation`
- * produces, composed by the flows that cannot take the whole ladder. */
-export type MutationPhaseFailure = Extract<
+/** The transport-unverified arm on its own — outcome unknown. */
+export type TransportUnverified = Extract<
 	MutationFailure,
-	{ kind: "transport-unverified" | "kernel-refused" }
+	{ kind: "transport-unverified" }
 >;
 
 /** The kernel-refused arm on its own — composed beside
@@ -84,16 +83,26 @@ export type KernelRefusal = Extract<
 	{ kind: "kernel-refused" }
 >;
 
+/** The mutation-phase arms on their own — the shape `catchMutation`
+ * produces, composed by the flows that cannot take the whole ladder. */
+export type MutationPhaseFailure = TransportUnverified | KernelRefusal;
+
+/** The verification-failed arm on its own — the mutation acked but its
+ * post-write judgment is missing. */
+export type VerificationFailed = Extract<
+	MutationFailure,
+	{ kind: "verification-failed" }
+>;
+
 /** `transport-unverified` with the caller's judged set attached — the
  * batched-route shape. With no ack the commit-wait guarantee does not
  * apply, so the WHOLE judged set is what may be gone, and the verdict
  * carries it: the consumer never re-derives what a verdict observed.
  * Composed over the shared ladder arm, so a field added there fails
  * typecheck here instead of being silently dropped. */
-export type JudgedTransportFailure = Extract<
-	MutationFailure,
-	{ kind: "transport-unverified" }
-> & { judgedBlockIds: string[] };
+export type JudgedTransportFailure = TransportUnverified & {
+	judgedBlockIds: string[];
+};
 
 /** The post-write walk failure with the caller's judged set attached —
  * the batched route's other outcome-unknown shape: the mutation phase is
@@ -152,13 +161,21 @@ function kernelRefusalReasonOf(err: unknown): string | undefined {
 	return typeof reason === "string" ? reason : undefined;
 }
 
-/** Mutation-phase classification: transport failures are outcome-UNKNOWN
- * (the mutation may already be applied — never "unreachable"-shaped), a
- * synchronous kernel rejection carries the kernel's message verbatim and
- * its structured `reason` when the envelope supplies one.
- * `undefined` means the error is not a flow-classifiable failure — the
- * caller rethrows it unchanged for the caller's gate (auth and rate-limit
- * ride the breaker and 429-cooldown paths there).
+/** Mutation-phase classification: transport failures, kernel HTTP 5xx
+ * responses, and 2xx responses without a parseable envelope (or whose
+ * guarded unwrap failed) are outcome-UNKNOWN (the mutation may already be
+ * applied — never "unreachable"-shaped). The kernel's recovery middleware
+ * answers any recovered panic on an `/api/` route with HTTP 500 `code:-1`,
+ * which can occur after a write or transaction partially or fully landed;
+ * layer-1 writes never retry 5xx. A 2xx body that is not a parseable success
+ * envelope (or a success envelope whose guarded unwrap failed) has
+ * `code === undefined`; the request reached the server and the write may have
+ * committed, so it is unknown too. A synchronous enveloped kernel rejection
+ * carries the kernel's message verbatim and its structured `reason` when the
+ * envelope supplies one. `undefined` means the error is not a
+ * flow-classifiable failure — the caller rethrows it unchanged for the
+ * caller's gate (auth and rate-limit ride the breaker and 429-cooldown paths
+ * there).
  *
  * The auth/rate-limit rethrow is safe HERE and only here: the kernel
  * checks auth in middleware before any handler runs, so a mutation-phase
@@ -173,6 +190,14 @@ function mutationFailureOf(err: unknown): MutationPhaseFailure | undefined {
 		case "transport":
 			return { kind: "transport-unverified", detail };
 		case "kernel": {
+			// Recovery 5xx and unusable 2xx are outcome-unknown.
+			if (
+				err instanceof SiYuanApiError &&
+				(err.status >= 500 ||
+					(err.status >= 200 && err.status < 300 && err.code === undefined))
+			) {
+				return { kind: "transport-unverified", detail };
+			}
 			const reason = kernelRefusalReasonOf(err);
 			if (reason === undefined) {
 				return { kind: "kernel-refused", message: detail };
@@ -200,9 +225,7 @@ function mutationFailureOf(err: unknown): MutationPhaseFailure | undefined {
  * — the deliberate opposite of `mutationFailureOf`. The `cause` leg
  * preserves the class so the consumer still feeds its breaker/lock
  * schedule from the same verdict it renders the never-retry wording from. */
-function verificationFailureOf(
-	err: unknown,
-): Extract<MutationFailure, { kind: "verification-failed" }> | undefined {
+function verificationFailureOf(err: unknown): VerificationFailed | undefined {
 	const cause = causeOf(err);
 	if (cause === undefined) return undefined;
 	return {
@@ -237,9 +260,7 @@ export function catchMutation(
 /** The verification-phase catch body, one home: classify with
  * `verificationFailureOf`, rethrow only what is not a layer-1 error at
  * all. Every flow's verification try/catch is this call. */
-export function catchVerification(
-	err: unknown,
-): Extract<MutationFailure, { kind: "verification-failed" }> {
+export function catchVerification(err: unknown): VerificationFailed {
 	const failure = verificationFailureOf(err);
 	if (failure === undefined) throw err;
 	return failure;

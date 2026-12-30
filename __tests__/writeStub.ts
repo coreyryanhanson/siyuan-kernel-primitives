@@ -11,7 +11,11 @@
 // post-mutation walk (the verified deletes) seed the same `stubClient`
 // routes from `mutableTree`, which mutates on deleteBlock so the walked
 // evidence reflects the mutation.
-import type { BlockTransaction, Transaction } from "siyuan-kernel-api";
+import type {
+	BlockTransaction,
+	CreatedDocumentData,
+	Transaction,
+} from "siyuan-kernel-api";
 import { withVerifyWindow } from "../convergence.js";
 import type { TransactClient } from "../client.js";
 import type { DeleteKernelClient } from "../delete.js";
@@ -29,12 +33,36 @@ export const driftProbe: KernelProbeResult = {
 	kernelVersion: "3.9.0",
 };
 
+export type CreateDocByParentParams = Parameters<
+	WriteKernelClient["createDocByParent"]
+>[0];
+
+export function createdDocumentData(
+	params: CreateDocByParentParams,
+): CreatedDocumentData {
+	const text = params.title.text;
+	return {
+		id: params.id,
+		document: {
+			notebook: params.notebook,
+			id: params.id,
+			parentID: params.parentID,
+			path: `/${params.id}.sy`,
+			title: { format: "plain", text, empty: text === "" },
+			segments: [],
+			depth: 1,
+			displayPath: `/${text}`,
+			revision: "rev-1",
+		},
+	};
+}
+
 export interface StubRoutes {
 	query?: (stmt: string) => Record<string, unknown>[];
 	queryError?: Error;
 	createError?: Error;
+	createDocByParent?: (params: CreateDocByParentParams) => CreatedDocumentData;
 	updateError?: Error;
-	onCreate?: () => void;
 	getChildBlocks?: (id: string) => Record<string, unknown>[];
 	moveError?: Error | undefined;
 	moveDocsError?: Error;
@@ -104,11 +132,12 @@ export function stubClient(routes: StubRoutes = {}): {
 			calls.push({ method: "getChildBlocks", args: id });
 			return routes.getChildBlocks ? routes.getChildBlocks(id) : [];
 		},
-		async createDocWithMarkdown(params) {
-			calls.push({ method: "createDocWithMarkdown", args: params });
-			routes.onCreate?.();
+		async createDocByParent(params) {
+			calls.push({ method: "createDocByParent", args: params });
 			if (routes.createError) throw routes.createError;
-			return "d-new";
+			return routes.createDocByParent
+				? routes.createDocByParent(params)
+				: createdDocumentData(params);
 		},
 		async updateBlock(params) {
 			calls.push({ method: "updateBlock", args: params });

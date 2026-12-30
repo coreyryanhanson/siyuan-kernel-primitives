@@ -179,8 +179,11 @@ describe("barrel completeness", () => {
 		"TransactThenWalkOutcome",
 		"transactThenWalk",
 		// Pure judgment seams — mutation and landing judgment ride the flow
-		// entry points, not these helpers.
+		// entry points, not these helpers. `newDocId` is the create flow's
+		// NodeID minter: suites import it directly for boundary tests, while
+		// consumers get the id carried on create verdicts.
 		"newBlockIdFrom",
+		"newDocId",
 		"insertLanded",
 		"judgeEditLanded",
 		"verifyMoveLanded",
@@ -219,6 +222,8 @@ describe("barrel completeness", () => {
 		"catchVerification",
 		"DriftFailure",
 		"MutationPhaseFailure",
+		"TransportUnverified",
+		"VerificationFailed",
 		// The section-delete core behind both batched-route section flows
 		// (deleteSection.ts, replace.ts) — internal for this repo's suites;
 		// the barrel never carries the core's outcome unions, the tool
