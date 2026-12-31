@@ -701,6 +701,45 @@ describe("moveBlockCore — the per-id route's core", () => {
 		expect(calls.some((c) => c.method === "getChildBlocks")).toBe(false);
 	});
 
+	it("tolerates a mid-walk vanish on the post-move walk — landing-unconfirmed with the shortened evidence", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		const { client } = stubClient({
+			getChildBlocks: (id) => {
+				if (id === "d")
+					return [
+						{
+							id: "box",
+							type: "b",
+							subType: "",
+							content: "",
+							markdown: "",
+						},
+					];
+				if (id === "box") throw vanished;
+				return [];
+			},
+		});
+		const outcome = await moveBlockCore(client, {
+			blockId: "m",
+			anchor: moveAfterP1,
+			sameDoc: true,
+			rootId: "d",
+			destRootId: "d",
+			sourceWalk: flatWalk("m", "p1", "tail"),
+			preDestWalk: flatWalk("m", "p1", "tail"),
+		});
+		expect(outcome).toMatchObject({
+			kind: "judged",
+			verdict: { kind: "landing-unconfirmed" },
+			postSourceWalk: { incomplete: true },
+			postDestWalk: { incomplete: true },
+		});
+	});
+
 	it("reports verification-failed when a post-move walk read itself fails", async () => {
 		const { client } = stubClient({
 			getChildBlocks: () => {
@@ -750,6 +789,65 @@ describe("moveDocVerified", () => {
 		);
 		expect(outcome).toEqual({ kind: "not-in-source", docId: "ghost" });
 		expect(calls.some((c) => c.method === "moveDocsByID")).toBe(false);
+	});
+
+	it("refuses destination-not-in-source when the destination is no doc of the claimed notebook — before any mutation", async () => {
+		let attempts = 0;
+		const { client, calls } = stubClient({
+			query: () => {
+				attempts++;
+				return attempts === 1 ? [echoRow] : [];
+			},
+		});
+		const outcome = await withVerifyWindow([0], () =>
+			moveDocVerified(client, okProbe, {
+				...docInput,
+				docId: "kid",
+				destRootId: "not-a-doc-here",
+			}),
+		);
+		expect(outcome).toEqual({
+			kind: "destination-not-in-source",
+			destRootId: "not-a-doc-here",
+		});
+		expect(calls.some((c) => c.method === "moveDocsByID")).toBe(false);
+		const stmts = calls
+			.filter((c) => c.method === "query")
+			.map((c) => String(c.args));
+		// Source succeeds on the first attempt; the destination read polls
+		// the collapsed window before refusing.
+		expect(stmts).toHaveLength(3);
+		for (const stmt of stmts.slice(1)) {
+			expect(stmt).toContain("box = 'box'");
+			expect(stmt).toContain("id = 'not-a-doc-here'");
+			expect(stmt).toContain("type = 'd'");
+		}
+	});
+
+	it("polls the destination scoping read instead of refusing a lag-fresh destination", async () => {
+		let destAttempts = 0;
+		const { client } = stubClient({
+			query: (stmt) => {
+				if (stmt.includes("id = 'lag-dest'")) {
+					destAttempts++;
+					return destAttempts < 2 ? [] : [echoRow];
+				}
+				return [echoRow];
+			},
+			getHPathByID: (id) => (id === "lag-dest" ? "/Dest" : "/Dest/Mv Kid"),
+		});
+		const outcome = await withVerifyWindow([0], () =>
+			moveDocVerified(client, okProbe, {
+				...docInput,
+				docId: "kid",
+				destRootId: "lag-dest",
+			}),
+		);
+		expect(outcome).toEqual({
+			kind: "judged",
+			verdict: { kind: "landed", hpath: "/Dest/Mv Kid" },
+		});
+		expect(destAttempts).toBe(2);
 	});
 
 	it("polls the scoping read instead of refusing a lag-fresh doc — the row lands inside the window", async () => {
@@ -989,6 +1087,35 @@ describe("moveVerified", () => {
 		// read the caller-held walk; the one getChildBlocks is the post-move
 		// walk the judgment runs on.
 		expect(calls.filter((c) => c.method === "getChildBlocks")).toHaveLength(1);
+	});
+
+	it("refuses a section-bearing heading on a complete-empty doc-end destination walk (empty-destination), zero mutations", async () => {
+		const tree: Tree = { [SRC]: sectionTree()[SRC]! };
+		const { client, calls } = moveSectionStub({ tree });
+		const destWalk = await preWalk(tree, DST);
+		const outcome = await moveVerified(client, okProbe, {
+			blockId: "H",
+			rootId: SRC,
+			destRootId: DST,
+			preDestWalk: destWalk,
+		});
+		expect(outcome).toEqual({
+			kind: "section",
+			outcome: {
+				kind: "refused",
+				refusal: {
+					kind: "empty-destination",
+					blockId: "H",
+					destRootId: DST,
+				},
+			},
+		});
+		// One pre-mutation source fetch; the empty destination walk was
+		// already held by the caller and no batch was issued.
+		expect(
+			calls.filter((c) => c.method === "getChildBlocks").map((c) => c.args),
+		).toEqual([SRC]);
+		expect(calls.some((c) => c.method === "transact")).toBe(false);
 	});
 
 	it("refuses a blockId absent from the source walk on the per-id route's scoping arm", async () => {

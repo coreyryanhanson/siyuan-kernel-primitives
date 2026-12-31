@@ -111,17 +111,19 @@ function nests(type: string): boolean {
  * `nests` (the kernel's container types), so every block is visited exactly
  * once, in document order.
  *
- * Errors propagate — including SiYuanApiError (unknown/locked block id):
- * this walk is the post-write verification evidence, and a swallowed
- * error would read an empty walk as "target gone" behind HTTP success.
- * The read outline opts into tolerance: a container deleted concurrently
- * mid-kb_read shortens the outline instead of failing the read.
+ * Errors propagate by default — including SiYuanApiError (unknown/locked
+ * block id): a swallowed root error would read an empty walk as "target
+ * gone" behind HTTP success. Read paths that judge absence (the outline,
+ * fresh-content judgment) and every write flow's post-write verification
+ * walk opt into tolerance; the verification walk uses `"belowRoot"` so a
+ * root failure still propagates while a mid-walk vanish shortens the tree
+ * into an incomplete walk the verdicts word as unconfirmed.
  *
  * Tolerance is judged per depth, not passed down as a flat flag: mode
  * `"belowRoot"` keeps the depth-1 root call strict (a vanished root
  * propagates) while every deeper branch tolerates exactly as the boolean
- * mode does — the seam the body read composes, whose soundness rests on
- * the root call alone. */
+ * mode does — the seam the body read and the post-write verification walks
+ * compose, whose soundness rests on the root call alone. */
 async function walkBlockTreeNested(
 	kernel: ChildBlocksClient,
 	rootId: string,
@@ -217,16 +219,17 @@ function flatten(nodes: NestedBlock[], into: WalkedBlock[]): void {
  * tolerateVanished: a SiYuanApiError (unknown/locked id, e.g. a container
  * deleted concurrently) ends that branch instead of propagating — the
  * read paths that judge absence over the result (the extended outline,
- * the fresh-content judgment) tolerate, and so does the verified edit's
- * post-write verification walk: a mid-walk vanish shortens the walk and
- * its incompleteness is judged, never discarding the post-write snapshot
- * behind a throw. Mode
- * `"belowRoot"` keeps the root call itself strict — a vanished root
- * propagates while deeper branches tolerate. */
+ * the fresh-content judgment) tolerate, and every write flow's post-write
+ * verification walk does too in `"belowRoot"` mode: a mid-walk vanish
+ * shortens the walk into an incomplete tree the judgments already word as
+ * unconfirmed, while a vanished root still propagates into the
+ * verification/walk failure arm, never a tolerated empty tree behind HTTP
+ * success. Mode `"belowRoot"` keeps the root call itself strict — a
+ * vanished root propagates while deeper branches tolerate. */
 export async function walkBlockTree(
 	kernel: ChildBlocksClient,
 	rootId: string,
-	opts?: { tolerateVanished?: boolean | "belowRoot" },
+	opts?: { tolerateVanished?: boolean | "belowRoot" | undefined },
 ): Promise<WalkedTree> {
 	// Entry depth is always 1 (root's direct children); the recursion
 	// drives it deeper and bounds the walk. Every entry call roots at a

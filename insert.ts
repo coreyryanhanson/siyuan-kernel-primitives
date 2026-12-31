@@ -109,18 +109,30 @@ export function insertLanded(input: {
  * the post-write walk as its evidence — the insert changes tree shape, so
  * the walk rides the arm and the consumer's echo reuses it, never
  * re-traverses), plus the shared ladder arms (failure.ts) and the
- * pre-mutation `walk-truncated` refusal. */
+ * pre-mutation refusals: `walk-truncated` (a bare id set could not carry
+ * the walk's incompleteness fact), `foreign-walk` (the held pre-walk's
+ * root is not the claimed document), and `anchor-absent` (the anchor's
+ * `nextID` or non-null `containerId` is missing from the complete
+ * pre-walk — a stale or foreign anchor would mutate another doc behind a
+ * clean verdict). The container-less doc-end fallback has no anchor row
+ * to check and is exempt from the membership arm. */
 export type InsertOutcome =
 	| { kind: "judged"; verdict: InsertLandedOutcome; postWalk: WalkedTree }
+	| {
+			kind: "foreign-walk";
+			claimedRootId: string;
+			walkRootId: string;
+	  }
+	| { kind: "anchor-absent"; anchorId: string }
 	| WalkTruncated
 	| MutationFailure;
 
 /** The verified insert, whole: the anchor-addressed mutation (insertBlock
  * before a boundary sibling, else appendBlock to the container — the
  * container-less doc-end fallback rides the doc root) → the insert-landed
- * judgment. The pre-mutation truncation gate rides the walk (a bare id
- * set could not carry the fact). Classification rides the shared fork in
- * failure.ts. */
+ * judgment. The pre-mutation gates run in order: the walk's root-id
+ * provenance, its truncation refusal, then the anchor's membership in the
+ * (now complete) walk. Classification rides the shared fork in failure.ts. */
 export async function insertVerified(
 	client: InsertKernelClient,
 	probe: KernelProbeResult,
@@ -139,10 +151,24 @@ export async function insertVerified(
 ): Promise<InsertOutcome> {
 	const drift = refuseDrift(probe);
 	if (drift !== undefined) return drift;
-	// Zero kernel calls, before any judgment runs. Redundant with
-	// replace-section's own gate by intent: the backstop lives here so no
-	// caller can bypass it.
+	// Zero kernel calls, before any judgment runs: the pre-walk must be the
+	// claimed document's tree, and the anchor must address a block of that
+	// complete tree (the null doc-end container is the root itself).
+	if (input.preWalk.rootId !== input.rootId) {
+		return {
+			kind: "foreign-walk",
+			claimedRootId: input.rootId,
+			walkRootId: input.preWalk.rootId,
+		};
+	}
 	if (input.preWalk.incomplete) return { kind: "walk-truncated" };
+	const anchorId =
+		input.anchor.kind === "insert"
+			? input.anchor.nextID
+			: input.anchor.containerId;
+	if (anchorId !== null && !idSet(input.preWalk.blocks).has(anchorId)) {
+		return { kind: "anchor-absent", anchorId };
+	}
 	let tx: BlockTransaction[];
 	try {
 		tx =
@@ -159,7 +185,11 @@ export async function insertVerified(
 		return catchMutation(err);
 	}
 	try {
-		const postTree = await walkBlockTree(client, input.rootId);
+		// Post-write walk: a mid-walk vanish becomes incomplete evidence; a
+		// vanished root still fails verification.
+		const postTree = await walkBlockTree(client, input.rootId, {
+			tolerateVanished: "belowRoot",
+		});
 		const verdict = insertLanded({
 			tx,
 			preWalk: input.preWalk,

@@ -224,6 +224,18 @@ describe("planMoveSection — the group refusals", () => {
 		});
 	});
 
+	it("refuses the doc-end form on a complete-but-empty destination walk — no root-level anchor", async () => {
+		const emptyDest: Tree = { [SRC]: sectionTree()[SRC]! };
+		const outcome = planMoveSection(
+			await planArgs(emptyDest, { noDestHeading: true }),
+		);
+		expect(outcome).toEqual({
+			kind: "empty-destination",
+			blockId: "H",
+			destRootId: DST,
+		});
+	});
+
 	it("refuses the identity form — toHeadingId names the moved heading itself", async () => {
 		const outcome = planMoveSection(
 			await planArgs(sectionTree(), { toHeadingId: "H" }),

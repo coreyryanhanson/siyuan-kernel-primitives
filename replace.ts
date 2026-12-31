@@ -64,10 +64,6 @@ export function replacementSurvivalOf(
 	return postWalk.incomplete ? "unconfirmed" : "cascade-consumed";
 }
 
-/** The sequence's refusal phase — the batched sequences' shared arm set
- * (`batch.ts`'s `BatchedRefusal`): pre-mutation, provably nothing applied. */
-export type ReplaceSectionRefusal = BatchedRefusal;
-
 /** The insert leg's outcome unknown — the shared ladder arms verbatim
  * minus `drift`: the entry refuses drift before any leg runs, so a drift
  * arm here would sit in the unverified phase while naming a refusal —
@@ -78,7 +74,11 @@ export type ReplaceInsertUnverified = Exclude<MutationFailure, DriftFailure>;
 
 /** The delete leg's outcome unknown — the raw-error arms verbatim, the
  * replacement's identity riding the wrapper beside them (the partial
- * state the consumer's classifier merges). */
+ * state the consumer's classifier merges). Deliberately NOT classified
+ * through `catchMutation` like delete-section: the insert has already
+ * landed, so auth/429 must travel inside the wrapper rather than escape
+ * as a bare throw that discards the replacement identity; the consumer
+ * attaches partial-apply state and rethrows auth/429 for its gate. */
 export type ReplaceDeleteLegUnverified = SectionDeleteApplyUnverifiedPhase;
 
 /** The sequence's unverified arms, phase-explicit so a future arm cannot
@@ -165,13 +165,13 @@ export type ReplaceSectionVerdict =
  * a mutation ran or may have run with its outcome unknown — wording must
  * never invite a blind re-issue; `judged` is a judgment rendered, clean
  * or adverse. The per-arm membership and semantics ride the arm types
- * above (`ReplaceSectionRefusal` / `ReplaceSectionUnverified` /
+ * above (`BatchedRefusal` / `ReplaceSectionUnverified` /
  * `ReplaceSectionVerdict`). Recovery doctrine: survivors or an intact old
  * section mean repair first, then by-id cleanup — never re-run
  * replace-section; an absent replacement on a complete walk reads as data
  * loss (`cascade-consumed`). */
 export type ReplaceSectionOutcome =
-	| { kind: "refused"; refusal: ReplaceSectionRefusal }
+	| { kind: "refused"; refusal: BatchedRefusal }
 	| { kind: "unverified"; outcome: ReplaceSectionUnverified }
 	| { kind: "judged"; verdict: ReplaceSectionVerdict };
 
@@ -189,7 +189,10 @@ export type ReplaceSectionOutcome =
  * runs pre-insert and its ops are the pre-insert member ids) makes both
  * structural. The delete set is the PRE-insert member set as enumerated
  * before leg 1; a post-insert walk is judgment evidence only, never the
- * delete-set source. Drift is refused at the sequence entry and again
+ * delete-set source. The delete leg does not re-run the fresh-content guard:
+ * the sequence assumes the workspace's single-writer posture (one kernel per
+ * workspace, one writer), so the old section cannot be mutated between the
+ * guard and the delete leg. Drift is refused at the sequence entry and again
  * inside the insert leg (same probe result — the re-check is idempotent). */
 export async function replaceSectionVerified(
 	client: ReplaceKernelClient,
@@ -242,9 +245,28 @@ export async function replaceSectionVerified(
 	if (insert.kind !== "judged") {
 		// Pre-mutation refusals. Drift cannot fire here (the entry
 		// refused the same probe) but routes to the refusal phase, not
-		// the unverified one, if it ever did.
+		// the unverified one, if it ever did. The provenance arms cannot
+		// fire after the plan's own foreign gate and anchor derivation
+		// over the same walk; map them to the plan's existing refusal arms
+		// so even a derivation drift fails closed pre-mutation.
 		if (insert.kind === "walk-truncated" || insert.kind === "drift") {
 			return { kind: "refused", refusal: insert };
+		}
+		if (insert.kind === "foreign-walk") {
+			return {
+				kind: "refused",
+				refusal: {
+					kind: "foreign",
+					blockId: input.headingId,
+					rootId: insert.walkRootId,
+				},
+			};
+		}
+		if (insert.kind === "anchor-absent") {
+			return {
+				kind: "refused",
+				refusal: { kind: "heading-absent", headingId: insert.anchorId },
+			};
 		}
 		return {
 			kind: "unverified",
@@ -280,6 +302,7 @@ export async function replaceSectionVerified(
 			},
 		};
 	}
+	// Raw pass-through by design — see `ReplaceDeleteLegUnverified`.
 	if (applied.kind === "mutation-failed" || applied.kind === "walk-failed") {
 		return {
 			kind: "unverified",

@@ -117,16 +117,11 @@ export function stubClient(routes: StubRoutes = {}): {
 } {
 	const calls: { method: string; args: unknown }[] = [];
 	const client: WriteKernelClient = {
-		baseUrl: "http://127.0.0.1:6806",
 		getVersion: async () => PINNED_SIYUAN_VERSION,
-		listNotebooks: async () => ({ notebooks: [] }),
 		async query(stmt) {
 			calls.push({ method: "query", args: stmt });
 			if (routes.queryError) throw routes.queryError;
 			return routes.query ? routes.query(stmt) : [];
-		},
-		fullTextSearch: async () => {
-			throw new Error("write primitives never search");
 		},
 		async getChildBlocks(id) {
 			calls.push({ method: "getChildBlocks", args: id });
@@ -254,16 +249,25 @@ export interface DeleteRoutes {
 /** The index-row router both SQL-consuming stubs share — routes on
  * `statementKind` (statement identity, never text), answering the
  * `block-in-doc` scoping read and the fresh guard's `block-contents`
- * seed read from the same rows, keyed by the id(s) in the statement. */
+ * seed read from the same rows, keyed by the id(s) in the statement; the
+ * doc-delete gate's `root-echo` read matches doc rows on id and box. */
 function indexRowsQuery(
 	blockRows: Record<string, unknown>[],
 	routes: { queryError?: Error | undefined },
+	docRows: Record<string, unknown>[] = [],
 ): (stmt: string) => Record<string, unknown>[] {
 	return (stmt) => {
 		if (routes.queryError) throw routes.queryError;
 		const kind = statementKind(stmt);
 		if (kind === "block-in-doc" || kind === "block-contents") {
 			return blockRows.filter((r) => stmt.includes(sqlString(String(r.id))));
+		}
+		if (kind === "root-echo") {
+			return docRows.filter(
+				(r) =>
+					stmt.includes(sqlString(String(r.id))) &&
+					(r.box === undefined || stmt.includes(sqlString(String(r.box)))),
+			);
 		}
 		return [];
 	};
@@ -281,6 +285,14 @@ export function deleteStub(routes: DeleteRoutes): {
 	calls: { method: string; args: unknown }[];
 } {
 	const deleteFromTree = mutableTree(routes.tree, routes.prune);
+	const docRows = Object.keys(routes.tree).map((docId) => ({
+		id: docId,
+		root_id: docId,
+		content: docId,
+		hpath: `/${docId}`,
+		type: "d",
+		box: "box",
+	}));
 	const blockRows = routes.blockRows ?? blockRowsOf(routes.tree);
 	const deleted: string[] = [];
 	const batched: string[] = [];
@@ -289,7 +301,7 @@ export function deleteStub(routes: DeleteRoutes): {
 			? routes.deleteError(id)
 			: routes.deleteError;
 	const { client, calls } = stubClient({
-		query: indexRowsQuery(blockRows, routes),
+		query: indexRowsQuery(blockRows, routes, docRows),
 		getChildBlocks: (id) => {
 			if (routes.walkError) throw routes.walkError;
 			return routes.tree[id] ?? [];

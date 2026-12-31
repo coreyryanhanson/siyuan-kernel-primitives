@@ -153,8 +153,8 @@ describe("readDoc", () => {
 	it("carries the lean walk plus the body and children from one root call", async () => {
 		const getChildBlocks = vi.fn(nestedClient().getChildBlocks);
 		const result = await readDoc(queryClient({ getChildBlocks }), "d1");
-		// The walk contract holds: document order, exact parentage,
-		// the completeness facts — and no markdown on the evidence type.
+		// The walk contract holds: document order, exact parentage, and the
+		// completeness facts.
 		expect(result.blocks.map((b) => b.id)).toEqual(["p1", "q1", "p2"]);
 		expect(result.blocks[2]).toMatchObject({
 			parentId: "q1",

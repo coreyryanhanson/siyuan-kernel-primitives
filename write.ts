@@ -14,7 +14,7 @@
 // Read-only consumers import the default entry point instead; reaching
 // this specifier is a deliberate, greppable act.
 
-import type { KernelReadClient, TransactClient } from "./client.js";
+import type { TransactClient } from "./client.js";
 import type { MoveBlockKernelClient, MoveDocKernelClient } from "./move.js";
 import type { DeleteKernelClient } from "./delete.js";
 import type { InsertKernelClient } from "./insert.js";
@@ -23,20 +23,19 @@ import type { CreateKernelClient } from "./create.js";
 import type { KernelProbeClient } from "./version.js";
 
 /** The caller's single write-side handle: every write flow's client
- * subset, plus the probe base the caller drives before any flow runs.
+ * subset, plus the version read the probe needs before any flow runs.
  * The flow subsets stay narrow (each declares only the endpoints it
  * consumes — the read capabilities they extend are client.ts's capability
- * subsets, not the full KernelReadClient; this composite keeps the whole
- * read surface); the probe capability rides here because no one can run
- * the write path without a client that can both probe and mutate — the
- * flows receive the probe RESULT, never the client that produced it.
- * Each subset's endpoint contracts are declared by its own flow module;
- * deleteBlock's is single-homed in client.ts's DeleteBlockClient (the
- * block delete consumes it) and transact's in TransactClient (the
- * batched sequences' shared foundation). */
+ * subsets). The composite does not require `SearchClient`: no write flow
+ * searches, so a write-only handle should not have to provide one. The
+ * probe capability is only `getVersion`: the flows receive the probe
+ * RESULT, never the client that produced it, and the wider
+ * `KernelProbeClient` (baseUrl / listNotebooks) belongs to the validation
+ * pipeline. Each subset's endpoint contracts are declared by its own flow
+ * module; deleteBlock's is single-homed with `DeleteKernelClient` and
+ * transact's in TransactClient (the batched sequences' shared foundation). */
 export interface WriteKernelClient
 	extends
-		KernelReadClient,
 		MoveBlockKernelClient,
 		MoveDocKernelClient,
 		DeleteKernelClient,
@@ -44,15 +43,15 @@ export interface WriteKernelClient
 		EditKernelClient,
 		CreateKernelClient,
 		TransactClient,
-		KernelProbeClient {}
+		Pick<KernelProbeClient, "getVersion"> {}
 
 // The shared pre-judgment failure ladder — declared once in failure.ts
 // (a leaf, so the flow modules can depend on it without a cycle) and
-// composed by each flow's outcome union. VerificationCause names the
-// recovery evidence the verification-failed arm carries.
-export type { MutationFailure, VerificationCause } from "./failure.js";
+// composed by each flow's outcome union.
+export type { MutationFailure } from "./failure.js";
 export type {
 	KernelRefusal,
+	JudgedKernelRefusal,
 	JudgedTransportFailure,
 	JudgedWalkFailure,
 } from "./failure.js";
@@ -95,8 +94,8 @@ export type {
 // the one entry, and a public second entrance would bypass the row-type
 // decision the fold-blind rule rests on.
 export type {
+	MoveSectionLandedVerdict,
 	MoveSectionOutcome,
-	MoveSectionUnverified,
 } from "./moveSection.js";
 export type { MoveSectionRefusal } from "./moveSectionPlan.js";
 // The landed arm's payload types — exported so a consumer can name the
@@ -105,8 +104,7 @@ export type { MoveSectionDestination } from "./moveSection.js";
 export type { SectionOwner } from "./receipt.js";
 
 // The batched sequences' shared phase unions, re-exported from
-// `batch.ts`; the per-sequence names above alias these for their own
-// docstrings.
+// `batch.ts` so consumers can name a phase without a per-sequence alias.
 export type { BatchedRefusal, BatchedUnverified } from "./batch.js";
 
 // The verified section delete — heading plus every member, ONE kernel
@@ -116,10 +114,10 @@ export type { BatchedRefusal, BatchedUnverified } from "./batch.js";
 export { deleteSectionVerified } from "./deleteSection.js";
 export type {
 	DeleteSectionOutcome,
-	DeleteSectionRefusal,
-	DeleteSectionUnverified,
 	DeleteSectionVerdict,
 } from "./deleteSection.js";
+// The judged block row shared by the section verdicts.
+export type { JudgedSectionBlock } from "./sectionDeleteCore.js";
 
 // Verified block and doc deletes — see delete.ts for the kernel facts.
 export { deleteBlockVerified, deleteDocVerified } from "./delete.js";
@@ -127,6 +125,7 @@ export type {
 	DeleteBlockOutcome,
 	DeleteDocOutcome,
 	DeleteLandedOutcome,
+	JudgedDeleteBlock,
 } from "./delete.js";
 
 // The verified insert — the mutation the append flow and the replace
@@ -148,8 +147,8 @@ export type { EditOutcome, EditLandedOutcome, JudgedEditRow } from "./edit.js";
 // after the landed insert).
 export { replaceSectionVerified } from "./replace.js";
 export type {
+	ReplaceDeleteLegJudged,
 	ReplaceSectionOutcome,
-	ReplaceSectionRefusal,
 	ReplaceSectionUnverified,
 	ReplaceSectionVerdict,
 } from "./replace.js";

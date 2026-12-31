@@ -30,7 +30,7 @@ export interface BodyChildRow {
 	 * render): the body omits the block — no placeholder bytes to
 	 * re-import — while the row keeps its place, so the omission is
 	 * countable and never silent. */
-	markdown?: string;
+	markdown?: string | undefined;
 }
 
 export interface DocBodyResult {

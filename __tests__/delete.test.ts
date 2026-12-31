@@ -23,7 +23,12 @@ import {
 import { contentHash } from "../fresh.js";
 import type { WalkedTree } from "../walk.js";
 import { deepChain } from "./readStub.js";
-import { deleteStub, okProbe } from "./writeStub.js";
+import {
+	collapseWindow,
+	deleteStub,
+	okProbe,
+	stubClient,
+} from "./writeStub.js";
 
 const row = (id: string, type = "p"): Record<string, unknown> => ({
 	id,
@@ -108,6 +113,9 @@ describe("deleteBlockVerified", () => {
 		// The deleted block's stored content rides the verdict — the
 		// receipt's payload, never re-read by the consumer.
 		expect(outcome.content).toBe("content of b1");
+		expect(outcome.judgedBlocks).toEqual([
+			{ blockId: "b1", content: "content of b1" },
+		]);
 		// The post-delete walk is the snapshot: b1 absent, siblings intact.
 		expect(outcome.postWalk.blocks.map((b) => b.id)).toEqual(["h1", "b2"]);
 		// The judged walk is the pre-delete snapshot the guard certified —
@@ -211,12 +219,56 @@ describe("deleteBlockVerified", () => {
 		// content to itemize — the null-content arm of the judged shape.
 		expect(outcome.verdict).toEqual({ kind: "gone" });
 		expect(outcome.content).toBeNull();
+		expect(outcome.judgedBlocks).toEqual([{ blockId: "b1", content: null }]);
 		expect(calls.map((c) => c.method)).toEqual([
 			"query",
 			"getChildBlocks",
 			"deleteBlock",
 			"getChildBlocks",
 		]);
+	});
+
+	it("tolerates a mid-walk post-delete vanish — absence-unconfirmed with the shortened walk, never verification-failed", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		let armed = false;
+		const { client } = stubClient({
+			query: (stmt) =>
+				stmt.includes("'b1'")
+					? [
+							{
+								id: "b1",
+								content: "content of b1",
+								root_id: "d-doc",
+								type: "p",
+							},
+						]
+					: [],
+			getChildBlocks: (id) => {
+				if (id === "d-doc")
+					return armed ? [row("box", "b")] : [row("b1"), row("box", "b")];
+				if (id === "box") {
+					if (armed) throw vanished;
+					return [];
+				}
+				return [];
+			},
+			onDelete: () => {
+				armed = true;
+			},
+		});
+		const outcome = await deleteBlockVerified(client, okProbe, {
+			...base,
+			baselineFor: lookupFor("b1", "content of b1"),
+		});
+		expect(outcome).toMatchObject({
+			kind: "judged",
+			verdict: { kind: "absence-unconfirmed" },
+			postWalk: { incomplete: true },
+		});
 	});
 
 	it("judges still-present when the block survives behind HTTP success", async () => {
@@ -315,6 +367,12 @@ describe("deleteBlockVerified", () => {
 		if (outcome.kind !== "judged") return;
 		expect(outcome.verdict).toEqual({ kind: "gone" });
 		expect(outcome.judgedWalk.blocks.map((b) => b.id)).toEqual(["q1", "p1"]);
+		// The judged closure rides the verdict target-first in document
+		// order — the receipt itemizes the whole cascade without a re-read.
+		expect(outcome.judgedBlocks).toEqual([
+			{ blockId: "q1", content: "content of q1" },
+			{ blockId: "p1", content: "content of p1" },
+		]);
 		expect(calls.map((c) => c.method)).toEqual([
 			"query",
 			"getChildBlocks",
@@ -364,12 +422,13 @@ describe("deleteBlockVerified", () => {
 
 describe("deleteDocVerified", () => {
 	const docId = "d-doc";
+	const base = { docId, boxId: "box" };
 
 	it("captures the pre-delete walk before the mutation and rides it on the mutated arm", async () => {
 		const { client, calls } = deleteStub({
 			tree: { [docId]: [row("b1"), row("b2", "h")] },
 		});
-		const outcome = await deleteDocVerified(client, okProbe, { docId });
+		const outcome = await deleteDocVerified(client, okProbe, base);
 		expect(outcome).toEqual({
 			kind: "mutated",
 			preWalk: {
@@ -382,12 +441,73 @@ describe("deleteDocVerified", () => {
 				incomplete: false,
 			},
 		});
-		// Evidence read strictly before the mutation — the walk is the doc's
-		// full block set, unobtainable after removeDocByID.
+		// The doc-row gate, then evidence read strictly before the mutation
+		// — the walk is the doc's full block set, unobtainable after
+		// removeDocByID.
 		expect(calls.map((c) => c.method)).toEqual([
+			"query",
 			"getChildBlocks",
 			"removeDocByID",
 		]);
+	});
+
+	it("refuses a block id before any walk or mutation — the kernel would delete its containing doc", async () => {
+		const { client, calls } = deleteStub({
+			tree: { [docId]: [row("b1")] },
+		});
+		const outcome = await collapseWindow(() =>
+			deleteDocVerified(client, okProbe, { docId: "b1", boxId: "box" }),
+		);
+		expect(outcome).toEqual({ kind: "not-in-source", docId: "b1" });
+		expect(calls.some((c) => c.method === "getChildBlocks")).toBe(false);
+		expect(calls.some((c) => c.method === "removeDocByID")).toBe(false);
+	});
+
+	it("refuses a doc id from another notebook before any walk or mutation", async () => {
+		const { client, calls } = deleteStub({
+			tree: { [docId]: [row("b1")] },
+		});
+		const outcome = await collapseWindow(() =>
+			deleteDocVerified(client, okProbe, { docId, boxId: "other-box" }),
+		);
+		expect(outcome).toEqual({ kind: "not-in-source", docId });
+		expect(calls.some((c) => c.method === "getChildBlocks")).toBe(false);
+		expect(calls.some((c) => c.method === "removeDocByID")).toBe(false);
+	});
+
+	it("polls the doc-row gate across the convergence window instead of refusing a lag-fresh doc", async () => {
+		let attempts = 0;
+		const { client, calls } = stubClient({
+			query: () => {
+				attempts++;
+				return attempts < 2
+					? []
+					: [{ root_id: docId, content: "Doc", hpath: "/Doc" }];
+			},
+			getChildBlocks: () => [row("b1")],
+		});
+		const outcome = await collapseWindow(() =>
+			deleteDocVerified(client, okProbe, base),
+		);
+		expect(outcome.kind).toBe("mutated");
+		expect(attempts).toBe(2);
+		expect(calls.map((c) => c.method)).toEqual([
+			"query",
+			"query",
+			"getChildBlocks",
+			"removeDocByID",
+		]);
+	});
+
+	it("propagates a doc-row gate failure raw with no walk or mutation fired", async () => {
+		const err = new SiYuanNetworkError();
+		const { client, calls } = deleteStub({
+			tree: { [docId]: [row("b1")] },
+			queryError: err,
+		});
+		await expect(deleteDocVerified(client, okProbe, base)).rejects.toBe(err);
+		expect(calls.some((c) => c.method === "getChildBlocks")).toBe(false);
+		expect(calls.some((c) => c.method === "removeDocByID")).toBe(false);
 	});
 
 	it("propagates a pre-delete walk failure raw with no mutation fired", async () => {
@@ -398,9 +518,7 @@ describe("deleteDocVerified", () => {
 		});
 		// Pre-mutation nothing is in flight — the raw error keeps the
 		// caller's "unreachable" classification.
-		await expect(deleteDocVerified(client, okProbe, { docId })).rejects.toBe(
-			err,
-		);
+		await expect(deleteDocVerified(client, okProbe, base)).rejects.toBe(err);
 		expect(calls.filter((c) => c.method === "removeDocByID")).toEqual([]);
 	});
 });

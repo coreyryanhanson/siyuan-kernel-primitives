@@ -1,12 +1,12 @@
 // Structural capability subsets over siyuan-kernel-api — what the
 // primitives consume, no more. Tests stub these; no endpoint is re-wrapped.
 // The capability splits (SQL, child-block reads, search, the live-tree
-// hpath, the shared block delete) are the narrow pieces each primitive
-// declares; KernelReadClient is the read composition, so a consumer holding
-// the full read client satisfies every read subset — and the write entry's
-// WriteKernelClient keeps the whole surface.
+// hpath) are the narrow pieces each primitive declares; KernelReadClient is
+// the read composition, so a consumer holding the full read client satisfies
+// every read subset. The write entry's WriteKernelClient composes the write
+// flow subsets plus the probe's version read and does not require SearchClient.
 
-import type { BlockTransaction, Transaction } from "siyuan-kernel-api";
+import type { Transaction } from "siyuan-kernel-api";
 
 /** One row of the kernel's full-text search response — kernel field
  * names (`rootID`/`hPath`/`box`); consumers own any echo renames. */
@@ -26,11 +26,6 @@ export interface SqlClient {
 /** Child-block reads — the document-order walk's only endpoint. */
 export interface ChildBlocksClient {
 	getChildBlocks(id: string): Promise<Record<string, unknown>[]>;
-}
-
-/** Block deletion — consumed by the verified block delete (delete.ts). */
-export interface DeleteBlockClient extends ChildBlocksClient {
-	deleteBlock(id: string): Promise<BlockTransaction[]>;
 }
 
 /** The batched transaction route (`transact`) — the shared write

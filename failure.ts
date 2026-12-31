@@ -35,32 +35,29 @@ export type MutationFailure =
 			message: string;
 			reason?: string | undefined;
 	  }
-	| { kind: "verification-failed"; cause: VerificationCause; detail: string };
+	| { kind: "verification-failed"; cause: KernelCause; detail: string };
 
 /** The cause taxonomy over the layer-1 error classes — one arm per class,
  * closed so a new layer-1 error class fails every consumer's exhaustive
  * switch typecheck. Declared here beside `causeOf`. The read barrel
  * carries `KernelCause` + `causeOf` (the layer-1 identity surface's
- * classification half); the write-verdict name is the alias below.
+ * classification half).
  *
  * `auth` carries the HTTP status and `rate-limit` the kernel's served
  * Retry-After so a consumer feeding its breaker/lock schedule and wording
- * never needs the caught instance — the class list stays here alone. */
+ * never needs the caught instance — the class list stays here alone. The
+ * verification-failed arm's `auth`/`rate-limit` legs are load-bearing (the
+ * acked-mutation rationale lives on `verificationFailureOf`): the consumer
+ * must both feed its breaker/lock schedule AND word "the write may already
+ * be applied" — a raw rethrow would erase the second fact. The rate-limit
+ * leg carries the kernel's served Retry-After: it is what a 429-cooldown
+ * schedule plans around, and the rethrow it replaces preserved it verbatim
+ * — the verdict must not downgrade it to prose. */
 export type KernelCause =
 	| { kind: "transport" }
 	| { kind: "kernel" }
 	| { kind: "auth"; status: number }
 	| { kind: "rate-limit"; retryAfterSeconds?: number | undefined };
-
-/** The verification-failed arm's recovery evidence — the write-verdict
- * name for `KernelCause`. `auth`/`rate-limit` are the load-bearing legs
- * (the acked-mutation rationale lives on `verificationFailureOf`): the
- * consumer must both feed its breaker/lock schedule AND word "the write
- * may already be applied" — a raw rethrow would erase the second fact.
- * The rate-limit leg carries the kernel's served Retry-After: it is what
- * a 429-cooldown schedule plans around, and the rethrow it replaces
- * preserved it verbatim — the verdict must not downgrade it to prose. */
-export type VerificationCause = KernelCause;
 
 /** The drift arm on its own — the shape `refuseDrift` produces, composed
  * by the flows that cannot take the whole ladder. */
@@ -73,15 +70,23 @@ export type TransportUnverified = Extract<
 >;
 
 /** The kernel-refused arm on its own — composed beside
- * `JudgedTransportFailure` by flows whose transport arm carries its own
- * evidence (delete-section's judged set). On the batched route a refusal
- * over HTTP is NOT proof of non-application — the kernel can fail after
- * the commit — so the consumer verifies from a fresh read before wording
- * this as "nothing landed". */
+ * `JudgedKernelRefusal` and `JudgedTransportFailure` by flows whose
+ * refusal/transport arms carry their own evidence (the batched route's
+ * judged set). On the batched route a refusal over HTTP is NOT proof of
+ * non-application — the kernel can fail after the commit — so the consumer
+ * verifies from a fresh read before wording this as "nothing landed". */
 export type KernelRefusal = Extract<
 	MutationFailure,
 	{ kind: "kernel-refused" }
 >;
+
+/** `kernel-refused` with the caller's judged set attached — the batched
+ * route's refusal shape. A refusal over HTTP is not proof of
+ * non-application, so the whole judged set rides the arm and the consumer
+ * verifies from a fresh read instead of re-deriving it. */
+export type JudgedKernelRefusal = KernelRefusal & {
+	judgedBlockIds: string[];
+};
 
 /** The mutation-phase arms on their own — the shape `catchMutation`
  * produces, composed by the flows that cannot take the whole ladder. */
@@ -238,23 +243,22 @@ function verificationFailureOf(err: unknown): VerificationFailed | undefined {
 /** The mutation-phase catch body, one home: classify with
  * `mutationFailureOf`, rethrowing what it declines. Every flow's
  * mutation try/catch is this call. The two-argument form attaches the
- * caller's judged set to the transport arm (delete-section's batched
- * route: the whole judged set is what may be gone). */
+ * caller's judged set to both outcome-unknown arms (the batched route:
+ * the whole judged set is what may be gone or what the refusal must be
+ * verified against). */
 export function catchMutation(err: unknown): MutationPhaseFailure;
 export function catchMutation(
 	err: unknown,
 	judgedBlockIds: string[],
-): KernelRefusal | JudgedTransportFailure;
+): JudgedKernelRefusal | JudgedTransportFailure;
 export function catchMutation(
 	err: unknown,
 	judgedBlockIds?: string[],
-): MutationPhaseFailure | JudgedTransportFailure {
+): MutationPhaseFailure | JudgedKernelRefusal | JudgedTransportFailure {
 	const failure = mutationFailureOf(err);
 	if (failure === undefined) throw err;
-	if (failure.kind === "transport-unverified" && judgedBlockIds !== undefined) {
-		return { ...failure, judgedBlockIds };
-	}
-	return failure;
+	if (judgedBlockIds === undefined) return failure;
+	return { ...failure, judgedBlockIds };
 }
 
 /** The verification-phase catch body, one home: classify with

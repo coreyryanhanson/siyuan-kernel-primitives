@@ -288,11 +288,10 @@ export async function editVerified(
 	// The post-write evidence is ONE tree walk; the consumer's echo reuses
 	// it.
 	try {
-		// Tolerating a vanished container keeps the evidence answering: a
-		// mid-walk vanish shortens the walk (its incompleteness judged), it
-		// never discards the snapshot behind a throw.
+		// Below-root tolerance keeps a mid-walk vanish as incomplete evidence;
+		// a vanished root still fails verification.
 		const postWalk = await walkBlockTree(client, input.rootId, {
-			tolerateVanished: true,
+			tolerateVanished: "belowRoot",
 		});
 		const verdict = judgeEditLanded({
 			preWrite,

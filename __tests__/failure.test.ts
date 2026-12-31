@@ -144,6 +144,22 @@ describe("catchMutation", () => {
 		});
 	});
 
+	it("attaches the judged set to both outcome-unknown arms when supplied", () => {
+		const judgedBlockIds = ["b1", "b2"];
+		expect(catchMutation(new SiYuanNetworkError(), judgedBlockIds)).toEqual({
+			kind: "transport-unverified",
+			detail: "SiYuan kernel unreachable",
+			judgedBlockIds,
+		});
+		expect(
+			catchMutation(new SiYuanApiError(400, 7, "boom"), judgedBlockIds),
+		).toEqual({
+			kind: "kernel-refused",
+			message: "SiYuan API error (HTTP 400, code 7: boom)",
+			judgedBlockIds,
+		});
+	});
+
 	it("rethrows auth errors for the caller's gate", () => {
 		const err = new SiYuanAuthError(401);
 		expectRethrown(() => catchMutation(err), err);

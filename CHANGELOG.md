@@ -24,6 +24,31 @@
   before payload interpretation; batched routes attach their judged set.
 - **`StatementKind` shrunk** — `parent-lookup` and `verified-root` removed from
   `STMT_HEADS` and the `./testing` union.
+- **`moveDocVerified` destinations are notebook-scoped** — a defined
+  `destRootId` must name a doc in `boxId`; missing, block-id, and
+  foreign-notebook destinations return the new `destination-not-in-source`
+  refusal before any mutation.
+- **`deleteDocVerified` requires `boxId` and gates the doc row** — `docId` must
+  resolve to a doc in `boxId`; missing, block-id, and foreign-notebook ids
+  return the new `not-in-source` refusal before any walk or mutation. The
+  whole-doc fresh-content-guard exemption is unchanged.
+- **`insertVerified` gates pre-write walk provenance** — a `preWalk.rootId`
+  mismatch returns `foreign-walk`, and an anchor absent from the complete
+  `preWalk` returns `anchor-absent`, both before any kernel call.
+- **Redundant public type aliases removed** — `DeleteSectionRefusal` and
+  `ReplaceSectionRefusal` are now `BatchedRefusal`; `DeleteSectionUnverified`
+  and `MoveSectionUnverified` are now `BatchedUnverified`; `VerificationCause`
+  is now `KernelCause`.
+- **`WriteKernelClient` narrowed** — it requires only `getVersion` (dropped
+  `baseUrl`, `listNotebooks`, and `SearchClient`); `KernelProbeClient` remains
+  the read-barrel probe shape.
+- **Batched `kernel-refused` verdicts carry `judgedBlockIds`** — new
+  `JudgedKernelRefusal` arm on `BatchedUnverified`.
+- **Section verdict payload types exported** — `MoveSectionLandedVerdict`,
+  `JudgedSectionBlock`, and `ReplaceDeleteLegJudged` now ride `./write`.
+- **`planMoveSection` refuses an empty doc-end destination** — instead of
+  throwing, returns the new `MoveSectionRefusal` arm `empty-destination`
+  (carrying `blockId` and `destRootId`).
 
 ### Added
 
@@ -39,6 +64,10 @@
 
 ### Changed
 
+- **Post-write verification walks tolerate below-root vanishes** — a mid-walk
+  vanish yields an incomplete walk reported through the existing unconfirmed
+  arms, while a vanished root still propagates into
+  `verification-failed`/`walk-failed`.
 - **`createDocVerified` routes failures by kernel `commitState`** — `none`,
   `committed`, or `unknown`, with outcome-unknown responses deferred to the
   shared classifier before the 200 shape guard. `committed`/`unknown` stay
@@ -79,9 +108,9 @@
   closed union carrying the evidence it was judged from — post-write walks where
   a landing judgment exists, the content the judgment observed, live-tree hpaths
   — never a bare id, never prose. Every write flow refuses on drift before any
-  kernel call, and the destroy-shaped mutations take the session's
-  served-baseline verdicts as a required input and judge content freshness
-  internally, immediately before mutating.
+  kernel call, and the destroy-shaped mutations other than the whole-doc delete
+  take the session's served-baseline verdicts as a required input and judge
+  content freshness internally, immediately before mutating.
 - **Batched route** (`POST /api/transactions`) under the section deletes and the
   section move — one transaction, all-or-nothing at the transport (behind HTTP
   success); the post-write walk can still return a non-clean outcome

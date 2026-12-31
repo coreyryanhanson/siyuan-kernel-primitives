@@ -34,27 +34,6 @@ import {
  * walks, so the sequence's only reads are the post-write walks. */
 export type MoveSectionKernelClient = TransactKernelClient;
 
-/** The sequence's unverified arms — the batched route's shared
- * outcome-unknown class (`batch.ts`'s `BatchedUnverified`);
- * phase-explicit so a future arm
- * cannot be added without choosing its phase (a post-mutation arm worded
- * as a refusal would invite the blind retry the failure ladder exists to
- * prevent):
- * - `kernel-refused` / `transport-unverified` — the arms' semantics are
- *   canonical on `failure.ts` (`KernelRefusal` /
- *   `JudgedTransportFailure`). Only `transport-unverified` carries the
- *   judged set — `movedIds` (members first, the heading last); a
- *   `kernel-refused` carries no judged set (the message plus the optional
- *   structured `reason`) and is NOT proof of non-application on the batched
- *   route.
- * - `walk-failed` — the batch acked but a post-write walk threw, or the
- *   post-ack landed judgment itself threw on an internal invariant; recovery
- *   words the judged set, not a prefix (`failure.ts`'s
- *   `JudgedWalkFailure`). The `transact` throw is
- *   classified by `catchMutation`: auth/429 rethrow raw for the caller's
- *   gate, never an arm of this union. */
-export type MoveSectionUnverified = BatchedUnverified;
-
 /** Outcome of the verified section move, as a closed union — phase-explicit
  * (`refused` / `unverified` / `judged`), each arm riding its phase verbatim.
  * All-or-nothing transport — no arm ever reports a partial apply. The
@@ -66,11 +45,13 @@ export type MoveSectionUnverified = BatchedUnverified;
  *   zero kernel calls. Drift is absent from this union: it is refused
  *   once at `moveVerified`'s entry, before any route dispatch.
  * - `unverified` — the batched route's outcome-unknown class
- *   (`MoveSectionUnverified`).
+ *   (`BatchedUnverified`; the `transact` throw classifies through
+ *   `catchMutation`, so auth/429 rethrow raw for the caller's gate, never
+ *   an arm of this union).
  * - `judged` — the landed judgment rendered, clean or adverse. */
 export type MoveSectionOutcome =
 	| { kind: "refused"; refusal: MoveSectionRefusal }
-	| { kind: "unverified"; outcome: MoveSectionUnverified }
+	| { kind: "unverified"; outcome: BatchedUnverified }
 	| { kind: "judged"; verdict: MoveSectionLandedVerdict };
 
 /** The verified section move, whole: the pure pre-mutation half

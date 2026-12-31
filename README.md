@@ -162,10 +162,10 @@ already have landed; never blind-retry it.
   batched section — the section move has no entry of its own), and the doc move.
 - `deleteBlockVerified`, `deleteDocVerified`, `deleteSectionVerified` — the
   verified deletes.
-- `WriteKernelClient` — the full client shape; `ServedBaseline`,
+- `WriteKernelClient` — the write-side client shape; `ServedBaseline`,
   `BaselineLookup`, `FreshOutcome`, `StaleFreshArm`, `FreshRefusal` — the fresh
   guard's surface.
-- `MutationFailure`, `VerificationCause`, `KernelRefusal`,
+- `MutationFailure`, `KernelRefusal`, `JudgedKernelRefusal`,
   `JudgedTransportFailure`, `JudgedWalkFailure`, `BatchedRefusal`,
   `BatchedUnverified`, `ScopingRefusal`, `ForeignRefusal` — the shared failure
   and refusal taxonomy.
@@ -239,7 +239,11 @@ changes once, then stabilizes.
 You cannot forget the freshness check: the destroy-shaped write primitives
 (`editVerified`, `deleteBlockVerified`, `replaceSectionVerified`,
 `deleteSectionVerified`) take the session's served-baseline verdicts as a
-required input and judge freshness internally, immediately before mutating.
+required input and judge freshness internally before their mutation sequence
+begins.
+
+Verified write sequences assume one writer per workspace; they are not
+cross-writer locks. Serialize writes against the same workspace.
 
 - **A verdict** is `{ kind: "served", hash }` or `{ kind: "never-served" }`. The
   hash is `contentHash(row.content)` — the digest of a block's `content` as you
@@ -341,7 +345,7 @@ switch (outcome.kind) {
 	case "document-mismatch":
 	case "index-unconfirmed":
 		/* the document exists under docId (document-mismatch adds field, plus
-		   actualId on id fields; index-unconfirmed carries the unconfirmed row) */
+		   actualId on id fields) */
 		break;
 	case "create-unknown":
 	case "transport-unverified":
@@ -382,7 +386,8 @@ if (anchor.kind === "walk-truncated" || anchor.kind === "heading-absent") {
 		rootId,
 		preWalk: walk // the caller-held PRE-mutation walk
 	});
-	// { kind: "judged", verdict, postWalk } | walk-truncated | MutationFailure.
+	// { kind: "judged", verdict, postWalk } | foreign-walk | anchor-absent |
+	// walk-truncated | MutationFailure.
 	// verdict: `landed` | `no-id` | `absent-from-tree` |
 	// `landing-unconfirmed` | `pre-write-id` — a kernel-returned id counts as
 	// landed only when it is genuinely new (present post-write, absent
@@ -457,6 +462,10 @@ const docOutcome = await moveDocVerified(client, probe, {
   projection). Route mechanics, refusal conditions, arm shapes, and the
   retry-once rollback doctrine live on `move.ts`, `moveSection.ts`, and
   `moveSectionPlan.ts`.
+- **Doc moves are notebook-scoped.** `boxId` scopes both the moved doc and a
+  defined `destRootId`; a destination that is not a doc row of that notebook
+  (missing, a block id, or another notebook's doc) refuses pre-mutation as
+  `destination-not-in-source`.
 - **No fresh-content guard:** a move destroys nothing; misplacement is judged,
   not pre-gated.
 
@@ -499,15 +508,21 @@ const outcome = await deleteBlockVerified(client, probe, {
 	rootId,
 	baselineFor // ServedBaseline per id — target + cascade stake
 });
-// { kind: "judged", verdict, content, postWalk, judgedWalk } — the verdict
-// is judged from the post-delete walk ("gone" | "still-present" |
+// { kind: "judged", verdict, content, judgedBlocks, postWalk, judgedWalk } —
+// the verdict is judged from the post-delete walk ("gone" | "still-present" |
 // "absence-unconfirmed"), never trusted from the HTTP success (the pinned
 // kernel rejects a missing id synchronously — the kernel-refused arm;
-// walk-truncated and fresh-refused refuse pre-mutation). `judgedWalk` is the
+// walk-truncated and fresh-refused refuse pre-mutation). `judgedBlocks` is
+// the target plus cascade descendants in judged order; `judgedWalk` is the
 // pre-mutation stake snapshot the guard certified.
-// Doc delete: { kind: "mutated", preWalk } — the pre-delete walk is the
-// receipt evidence; no pinned read proves a doc's deletion.
 ```
+
+Doc delete is `deleteDocVerified(client, probe, { docId, boxId })` and returns
+`{ kind: "mutated", preWalk }` — the pre-delete walk is the receipt evidence; no
+pinned read proves a doc's deletion. Its box-scoped doc-row gate refuses a
+missing id, block id, or foreign-notebook doc as `not-in-source` before mutation
+(the kernel would resolve a block id to its containing document and delete the
+whole doc).
 
 ### Delete a heading's section — one transaction, verified
 
@@ -567,9 +582,8 @@ Bring your own client — anything structurally satisfying `KernelReadClient`
 read capability subsets (`SqlClient`, `ChildBlocksClient`, `SearchClient`,
 `HPathClient`, and their composition `KernelReadClient`) are exported from the
 read barrel, so a stub can declare exactly the reads its flow consumes. The
-write-side subsets (`TransactClient`, `DeleteBlockClient`, and the per-flow
-client types) stay internal — type a stub against `WriteKernelClient`. For the
-real thing, use `SiYuanKernelClient` from
+write-side subsets stay internal — type a stub against `WriteKernelClient`. For
+the real thing, use `SiYuanKernelClient` from
 [`siyuan-kernel-api`](https://github.com/coreyryanhanson/siyuan-kernel-api),
 re-exported from the read barrel so error-class identity checks
 (`instanceof SiYuanApiError`) hold with a single copy in your tree.

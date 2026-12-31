@@ -1,8 +1,8 @@
 // Unit cases for the verified insert: the landed judgment and the
 // insertVerified flow over the stubbed kernel.
 import { describe, expect, it } from "vitest";
-import { SiYuanTimeoutError } from "siyuan-kernel-api";
-import { MAX_WALK_DEPTH } from "../walk.js";
+import { SiYuanApiError, SiYuanTimeoutError } from "siyuan-kernel-api";
+import { MAX_WALK_DEPTH, type WalkedTree } from "../walk.js";
 import { insertLanded, insertVerified, newBlockIdFrom } from "../insert.js";
 import { deepChain, walkBlock } from "./readStub.js";
 import { okProbe, stubClient, txFor } from "./writeStub.js";
@@ -85,15 +85,23 @@ describe("insertLanded", () => {
 });
 
 describe("insertVerified", () => {
+	const preWalkOf = (...ids: string[]): WalkedTree => ({
+		blocks: ids.map((id) =>
+			walkBlock(
+				id,
+				id.startsWith("h") ? "h" : "p",
+				id.startsWith("h") ? "h1" : "",
+				id,
+			),
+		),
+		rootId: "d-doc",
+		truncated: false,
+		incomplete: false,
+	});
 	const base = {
 		body: "new body",
 		rootId: "d-doc",
-		preWalk: {
-			blocks: [],
-			rootId: "d-doc",
-			truncated: false,
-			incomplete: false,
-		},
+		preWalk: preWalkOf("h1b"),
 	};
 	const insertAnchor = { kind: "insert", nextID: "h1b" } as const;
 	// The post-write tree the primitive's walk sees — b-new present unless
@@ -109,14 +117,28 @@ describe("insertVerified", () => {
 		},
 	];
 
+	it("refuses a foreign pre-write walk before any kernel call", async () => {
+		const { client, calls } = stubClient();
+		const outcome = await insertVerified(client, okProbe, {
+			...base,
+			anchor: insertAnchor,
+			preWalk: { ...preWalkOf("h1b"), rootId: "d-other" },
+		});
+		expect(outcome).toEqual({
+			kind: "foreign-walk",
+			claimedRootId: "d-doc",
+			walkRootId: "d-other",
+		});
+		expect(calls).toEqual([]);
+	});
+
 	it("refuses a truncated pre-write walk before any kernel call", async () => {
 		const { client, calls } = stubClient();
 		const outcome = await insertVerified(client, okProbe, {
 			...base,
 			anchor: insertAnchor,
 			preWalk: {
-				blocks: [],
-				rootId: "d-doc",
+				...preWalkOf("h1b"),
 				truncated: true,
 				incomplete: true,
 			},
@@ -124,6 +146,31 @@ describe("insertVerified", () => {
 		// A truncated walk's absences are unconfirmed evidence — `landed`
 		// must never rest on one.
 		expect(outcome).toEqual({ kind: "walk-truncated" });
+		expect(calls).toEqual([]);
+	});
+
+	it("refuses an insert anchor absent from the pre-write walk before any kernel call", async () => {
+		const { client, calls } = stubClient();
+		const outcome = await insertVerified(client, okProbe, {
+			...base,
+			anchor: { kind: "insert", nextID: "h-missing" },
+			preWalk: preWalkOf("h1b"),
+		});
+		expect(outcome).toEqual({ kind: "anchor-absent", anchorId: "h-missing" });
+		expect(calls).toEqual([]);
+	});
+
+	it("refuses a missing append container before any kernel call", async () => {
+		const { client, calls } = stubClient();
+		const outcome = await insertVerified(client, okProbe, {
+			...base,
+			anchor: { kind: "append", containerId: "list-missing" },
+			preWalk: preWalkOf("h1b"),
+		});
+		expect(outcome).toEqual({
+			kind: "anchor-absent",
+			anchorId: "list-missing",
+		});
 		expect(calls).toEqual([]);
 	});
 
@@ -142,6 +189,39 @@ describe("insertVerified", () => {
 		expect(calls.find((c) => c.method === "insertBlock")?.args).toEqual({
 			data: "new body",
 			nextID: "h1b",
+		});
+	});
+
+	it("tolerates a mid-walk vanish on the post-write walk — landing-unconfirmed with the shortened walk", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		const { client } = stubClient({
+			getChildBlocks: (id) => {
+				if (id === "d-doc")
+					return [
+						{
+							id: "box",
+							type: "b",
+							subType: "",
+							content: "",
+							markdown: "",
+						},
+					];
+				if (id === "box") throw vanished;
+				return [];
+			},
+		});
+		const outcome = await insertVerified(client, okProbe, {
+			...base,
+			anchor: insertAnchor,
+		});
+		expect(outcome).toMatchObject({
+			kind: "judged",
+			verdict: { kind: "landing-unconfirmed", blockId: "b-new" },
+			postWalk: { incomplete: true },
 		});
 	});
 
@@ -196,6 +276,7 @@ describe("insertVerified", () => {
 		await insertVerified(client, okProbe, {
 			...base,
 			anchor: { kind: "append", containerId: "list1" },
+			preWalk: preWalkOf("list1"),
 		});
 		expect(calls.find((c) => c.method === "appendBlock")?.args).toEqual({
 			data: "new body",

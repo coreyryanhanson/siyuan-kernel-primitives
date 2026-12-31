@@ -39,13 +39,11 @@ export const CONTAINER_GLYPHS: { readonly [type: string]: string } =
 		d: "",
 	});
 
-/** Glyph for one enclosing block: the table hit, or — for a targetable
- * type the table has not learned yet — the wire type itself, never
- * `[unnamed]`, which would misrepresent a writable container. */
+/** Glyph for one enclosing block: the table hit, or `[unnamed]` for a
+ * container with no defined glyph (the coupling test pins every targetable
+ * type in the table). */
 function containerPrefix(c: WalkedBlock): string {
-	const glyph = CONTAINER_GLYPHS[c.type];
-	if (glyph !== undefined) return glyph;
-	return isTargetableContainer(c.type) ? `[${c.type}]` : "[unnamed]";
+	return CONTAINER_GLYPHS[c.type] ?? "[unnamed]";
 }
 
 /** Extended outline lines from a walk already in hand — pure:

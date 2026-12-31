@@ -65,12 +65,6 @@ const walkRow = (id: string, type = "p") => ({
 	parentId: null,
 	parentType: "d",
 });
-const emptyWalk: WalkedTree = {
-	blocks: [],
-	rootId: "d-doc",
-	truncated: false,
-	incomplete: false,
-};
 const flatWalk = (...ids: string[]): WalkedTree => ({
 	blocks: ids.map((id) => walkRow(id, id.startsWith("h") ? "h" : "p")),
 	rootId: "d-doc",
@@ -97,7 +91,7 @@ type FlowRoutes = StubRoutes & {
 const insertInput = {
 	body: "new body",
 	rootId: "d-doc",
-	preWalk: emptyWalk,
+	preWalk: flatWalk("h1b"),
 	anchor: { kind: "insert", nextID: "h1b" } as const,
 };
 const editLadderRow = {
@@ -254,7 +248,7 @@ const DELETE_BLOCK: Flow = {
 const DELETE_DOC: Flow = {
 	name: "deleteDoc",
 	stub: deleteRoutes(),
-	...call((c, p) => deleteDocVerified(c, p, { docId: "d-doc" })),
+	...call((c, p) => deleteDocVerified(c, p, { docId: "d-doc", boxId: "box" })),
 };
 /** The section flow's stub rides the shared sectionStub; the corpus's
  * route key is the failed-transaction route — the batched flow's only
@@ -592,6 +586,40 @@ const ARMS: ArmRow[] = [
 		wiring: none("getChildBlocks"),
 	},
 	{
+		name: "deleteSection — the transaction rejects with a kernel refusal",
+		flow: DELETE_SECTION,
+		routes: {
+			transactError: new SiYuanApiError(400, -1, "invalid ID argument"),
+		},
+		// A batched refusal is not proof of non-application: the whole
+		// judged set rides the arm for the consumer's fresh-read check.
+		outcome: {
+			kind: "unverified",
+			outcome: {
+				kind: "kernel-refused",
+				message: "SiYuan API error (HTTP 400, code -1: invalid ID argument)",
+				judgedBlockIds: JUDGED_SET,
+			},
+		},
+		wiring: none("getChildBlocks"),
+	},
+	{
+		name: "moveSection — the transaction rejects with a kernel refusal",
+		flow: MOVE_SECTION,
+		routes: {
+			transactError: new SiYuanApiError(400, -1, "invalid ID argument"),
+		},
+		outcome: {
+			kind: "unverified",
+			outcome: {
+				kind: "kernel-refused",
+				message: "SiYuan API error (HTTP 400, code -1: invalid ID argument)",
+				judgedBlockIds: MOVED_IDS,
+			},
+		},
+		wiring: none("getChildBlocks"),
+	},
+	{
 		name: "replace — the insert leg rejects with HTTP 5xx",
 		flow: REPLACE,
 		routes: { insertError: new SiYuanApiError(500, undefined, "bad anchor") },
@@ -862,5 +890,33 @@ describe("the failure ladder wired through every flow", () => {
 				);
 			});
 		}
+
+		// Replace's delete leg is the deliberate exception: the insert has
+		// already landed, so auth/429 ride the raw delete-leg arm for the
+		// consumer's classifier to attach partial-apply state before rethrow.
+		it("replace — delete-leg auth and rate-limit return the raw arm", async () => {
+			for (const error of [
+				new SiYuanAuthError(401),
+				new SiYuanRateLimitError(429, 30),
+			]) {
+				const routes = replaceBatchRoutes(error);
+				const { client } = REPLACE.stub(routes);
+				const outcome = await REPLACE.ok(client, routes);
+				expect(outcome).toEqual({
+					kind: "unverified",
+					outcome: {
+						stage: "delete-leg",
+						anchor: { kind: "insert", nextID: "h2" },
+						insertedId: "b-new",
+						memberIds: ["p1", "p2"],
+						failure: {
+							kind: "mutation-failed",
+							error,
+							judgedBlockIds: ["p1", "p2"],
+						},
+					},
+				});
+			}
+		});
 	});
 });

@@ -64,7 +64,7 @@ export async function blockInDoc(
 	return rowRootId === rootId
 		? {
 				kind: "in-doc",
-				content: String(rows[0].content),
+				content: String(rows[0].content ?? ""),
 				type: String(rows[0].type ?? ""),
 			}
 		: { kind: "foreign", rootId: rowRootId };
@@ -143,7 +143,10 @@ export async function blockContents(
 		`${STMT_HEADS["block-contents"]} (${ids.map(sqlString).join(", ")})` +
 			` LIMIT ${ids.length}`,
 	);
-	return rows.map((r) => ({ id: String(r.id), content: String(r.content) }));
+	return rows.map((r) => ({
+		id: String(r.id),
+		content: String(r.content ?? ""),
+	}));
 }
 
 /** First child block's content of a parent id (near-match enrichment's

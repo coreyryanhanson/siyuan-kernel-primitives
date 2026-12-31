@@ -8,6 +8,7 @@
 // inputs, never judged here).
 
 import { describe, expect, it } from "vitest";
+import { SiYuanApiError } from "siyuan-kernel-api";
 import { transactThenWalk, type TransactKernelClient } from "../batch.js";
 import { queryClient, deepChain, type QueryClientRoutes } from "./readStub.js";
 import { row } from "./sectionStub.js";
@@ -101,6 +102,58 @@ describe("transactThenWalk", () => {
 		});
 		expect(transactions).toEqual([[{ doOperations: OPS }]]);
 		expect(outcome).toEqual({ kind: "walk-failed", error: err });
+	});
+
+	it("tolerates a below-root vanish into an incomplete walk while keeping the root strict", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		const nested = {
+			"d-root": [
+				{
+					id: "box",
+					type: "b",
+					subType: "",
+					content: "",
+					markdown: "",
+				},
+			],
+		};
+		const { client } = stub(nested, undefined, (id) => {
+			if (id === "d-root") return nested["d-root"];
+			if (id === "box") throw vanished;
+			return [];
+		});
+		const outcome = await transactThenWalk(client, {
+			operations: OPS,
+			rootIds: ["d-root"],
+		});
+		expect(outcome.kind).toBe("walked");
+		if (outcome.kind !== "walked") return;
+		expect(outcome.walks[0]).toMatchObject({
+			rootId: "d-root",
+			truncated: false,
+			incomplete: true,
+		});
+		expect(outcome.walks[0].blocks.map((b) => b.id)).toEqual(["box"]);
+	});
+
+	it("a vanished root still propagates into walk-failed — below-root tolerance never swallows it", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		const { client } = stub({}, undefined, () => {
+			throw vanished;
+		});
+		const outcome = await transactThenWalk(client, {
+			operations: OPS,
+			rootIds: ["d-root"],
+		});
+		expect(outcome).toEqual({ kind: "walk-failed", error: vanished });
 	});
 
 	it("an incomplete walk passes through untouched — the judgment is the mode's", async () => {

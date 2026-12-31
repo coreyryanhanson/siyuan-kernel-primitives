@@ -407,6 +407,23 @@ describe("editVerified", () => {
 		return editStub(routes);
 	};
 
+	it("keeps a vanished root strict on the post-write walk — below-root tolerance never turns it into a verdict", async () => {
+		const { client } = failingAfterMutation(
+			new SiYuanApiError(
+				200,
+				-1,
+				"block not found or its encrypted notebook is locked",
+			),
+		);
+		const outcome = await editVerified(client, okProbe, base);
+		expect(outcome).toMatchObject({
+			kind: "verification-failed",
+			cause: { kind: "kernel" },
+			detail:
+				"SiYuan API error (HTTP 200, code -1: block not found or its encrypted notebook is locked)",
+		});
+	});
+
 	it("reports verification-failed when the post-write walk read fails — the edit has already acked", async () => {
 		const { client } = failingAfterMutation(
 			new SiYuanApiError(500, undefined, "locked"),

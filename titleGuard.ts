@@ -31,7 +31,7 @@ function likeEscape(fragment: string): string {
  * any other wildcard (`docker\_networking%`). A separator-only title (no
  * words) has no variant to build, so it falls back to its own prefix —
  * never an empty leg list, which would emit malformed SQL (`AND ()`). */
-export function guardNearPatterns(title: string): string[] {
+function guardNearPatterns(title: string): string[] {
 	const words = title.split(/[ \-_]+/).filter((w) => w !== "");
 	if (words.length === 0) {
 		return [`${likeEscape(title)}%`];
@@ -66,7 +66,7 @@ function toGuardRows(rows: Record<string, unknown>[]): GuardRow[] {
 	return rows.map((r) => ({
 		id: String(r.id),
 		root_id: String(r.root_id),
-		content: String(r.content),
+		content: String(r.content ?? ""),
 		updated: String(r.updated ?? ""),
 	}));
 }

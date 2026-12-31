@@ -36,6 +36,15 @@ describe("blockInDoc", () => {
 		expect(r).toEqual({ kind: "in-doc", content: "hello", type: "p" });
 	});
 
+	it("coalesces a null content row to empty content", async () => {
+		const r = await blockInDoc(
+			client([{ id: "b1", content: null, root_id: ROOT, type: "p" }]),
+			ROOT,
+			"b1",
+		);
+		expect(r).toEqual({ kind: "in-doc", content: "", type: "p" });
+	});
+
 	it("reports absent when the id matches no row", async () => {
 		expect(await blockInDoc(client([]), ROOT, "b1")).toEqual({
 			kind: "absent",
@@ -228,6 +237,13 @@ describe("blockContents", () => {
 		// (Conf.Search.Limit, default 64); one row per id makes the id count
 		// the exact bound.
 		expect(seen).toBe(`${STMT_HEADS["block-contents"]} ('b1', 'b2') LIMIT 2`);
+	});
+
+	it("coalesces null content rows to empty content", async () => {
+		const c = queryClient({
+			query: () => [{ id: "b1", content: null }],
+		});
+		expect(await blockContents(c, ["b1"])).toEqual([{ id: "b1", content: "" }]);
 	});
 
 	it("issues no query for an empty id set", async () => {

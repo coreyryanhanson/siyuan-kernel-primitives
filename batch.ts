@@ -14,9 +14,9 @@ import type { ForeignRefusal } from "./byId.js";
 import type { ChildBlocksClient, TransactClient } from "./client.js";
 import type {
 	DriftFailure,
+	JudgedKernelRefusal,
 	JudgedTransportFailure,
 	JudgedWalkFailure,
-	KernelRefusal,
 } from "./failure.js";
 import type { FreshRefusal } from "./fresh.js";
 import type { SectionRefusal } from "./heading.js";
@@ -28,7 +28,8 @@ export type TransactKernelClient = TransactClient & ChildBlocksClient;
 
 /** The batched sequences' phase unions — the arms every batched mode's
  * `refused` / `unverified` phase carries, declared once (the delete /
- * move / replace entries alias these under their phase-explicit names).
+ * move / replace entries compose these in their phase-explicit outcome
+ * unions).
  * Both are type-level compositions
  * over the arms' own homes — the route adds no arms of its own:
  * - `BatchedRefusal` — pre-mutation, provably nothing applied: the drift
@@ -36,12 +37,12 @@ export type TransactKernelClient = TransactClient & ChildBlocksClient;
  *   refusal (`ForeignRefusal`), the fresh-content guard's refusal
  *   (`FreshRefusal`).
  * - `BatchedUnverified` — the batched route's outcome-unknown class:
- *   a `KernelRefusal` (NOT proof of non-application — failure.ts's doc),
- *   a `JudgedTransportFailure` (no ack — the whole judged set is what
- *   may be gone), or the apply's `walk-failed` arm (`JudgedWalkFailure`
- *   — acked, judgment missing). `mutation-failed` never appears raw: a
- *   `transact` throw classifies through `catchMutation` into the first
- *   two.
+ *   a `JudgedKernelRefusal` (NOT proof of non-application — failure.ts's
+ *   doc — carrying the whole judged set), a `JudgedTransportFailure` (no
+ *   ack — the whole judged set is what may be gone), or the apply's
+ *   `walk-failed` arm (`JudgedWalkFailure` — acked, judgment missing).
+ *   `mutation-failed` never appears raw: a `transact` throw classifies
+ *   through `catchMutation` into the first two.
  *
  * A sequence whose phase genuinely diverges declares its own union —
  * the section move's refusal family does — but the shared class is the
@@ -56,7 +57,7 @@ export type BatchedRefusal =
 	| FreshRefusal;
 
 export type BatchedUnverified =
-	| KernelRefusal
+	| JudgedKernelRefusal
 	| JudgedTransportFailure
 	| JudgedWalkFailure;
 
@@ -76,10 +77,11 @@ export type TransactThenWalkOutcome =
 	| { kind: "walk-failed"; error: unknown };
 
 /** The batched route, judgment-free: one transaction over the pre-derived
- * op array, then a strict post-write walk of each touched doc —
- * `transact`'s commit-wait makes the walk read final state at the ack.
- * Strict (write verification stays strict): a vanished root propagates
- * into `walk-failed`, never a tolerated empty tree behind HTTP success.
+ * op array, then a post-write walk of each touched doc — `transact`'s
+ * commit-wait makes the walk read final state at the ack. The root call
+ * stays strict — a vanished root propagates into `walk-failed`, never a
+ * tolerated empty tree behind HTTP success — while a below-root vanish
+ * shortens that branch into `incomplete` for the mode's judgment.
  *
  * The ≥32-op bulk path is single-doc territory, and only for deletes:
  * the kernel's `doLargeDelete` loads ONE tree — from the first op's id
@@ -140,7 +142,11 @@ export async function transactThenWalk(
 	try {
 		const walks: WalkedTree[] = [];
 		for (const rootId of input.rootIds) {
-			walks.push(await walkBlockTree(client, rootId));
+			walks.push(
+				await walkBlockTree(client, rootId, {
+					tolerateVanished: "belowRoot",
+				}),
+			);
 		}
 		// Every rootIds entry walked, so the tuple is non-empty.
 		return { kind: "walked", walks: walks as [WalkedTree, ...WalkedTree[]] };

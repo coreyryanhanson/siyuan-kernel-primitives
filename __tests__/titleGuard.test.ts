@@ -14,7 +14,6 @@ import {
 	GUARD_NEAR_CAP,
 	findTitleMatches,
 	guardExactStmt,
-	guardNearPatterns,
 	guardNearStmt,
 	type GuardRow,
 } from "../titleGuard.js";
@@ -45,11 +44,20 @@ function row(id: string, content: string): Record<string, unknown> {
 	return { id, root_id: id, content, updated: "20260101120000" };
 }
 
+/** The near-leg LIKE patterns as rendered into the public statement. */
+function nearPatterns(title: string): string[] {
+	return [
+		...guardNearStmt(BOX, title).matchAll(
+			/content LIKE '((?:[^']|'')*)' ESCAPE '\\'/g,
+		),
+	].map((match) => match[1]!.replaceAll("''", "'"));
+}
+
 describe("guard patterns", () => {
 	it("escapes % and _ in the near-match patterns", () => {
 		// The `_` is also a separator, so the title splits into two words and
 		// each variant leg escapes the remaining literal `%`.
-		expect(guardNearPatterns("100%_devops")).toEqual([
+		expect(nearPatterns("100%_devops")).toEqual([
 			"100\\% devops%",
 			"100\\%-devops%",
 			"100\\%\\_devops%",
@@ -57,15 +65,15 @@ describe("guard patterns", () => {
 	});
 
 	it("leaves double quotes verbatim — the kernel stores content unescaped", () => {
-		expect(guardNearPatterns('a"b')).toEqual(['a"b%']);
+		expect(nearPatterns('a"b')).toEqual(['a"b%']);
 	});
 
 	it("leaves the apostrophe verbatim — the kernel does not escape it", () => {
-		expect(guardNearPatterns("it's")).toEqual(["it's%"]);
+		expect(nearPatterns("it's")).toEqual(["it's%"]);
 	});
 
 	it("near-match legs include the underscore variant (kebab-vs-snake)", () => {
-		expect(guardNearPatterns("docker networking")).toEqual([
+		expect(nearPatterns("docker networking")).toEqual([
 			"docker networking%",
 			"docker-networking%",
 			"docker\\_networking%",
@@ -74,12 +82,12 @@ describe("guard patterns", () => {
 
 	it("near-match fragments are built from the verbatim title", () => {
 		// One-word titles dedupe to a single leg.
-		expect(guardNearPatterns("R&D")).toEqual(["R&D%"]);
+		expect(nearPatterns("R&D")).toEqual(["R&D%"]);
 	});
 
 	it("separator-only titles still yield a well-formed near leg (no empty parens)", () => {
 		for (const title of ["-", "_", "---", "- _ -"]) {
-			expect(guardNearPatterns(title).length).toBeGreaterThan(0);
+			expect(nearPatterns(title).length).toBeGreaterThan(0);
 			expect(guardNearStmt(BOX, title)).not.toContain("AND ()");
 		}
 	});
@@ -112,9 +120,7 @@ describe("guard statement shapes", () => {
 		expect(guardExactStmt(BOX, "docker networking")).toContain(
 			"content = 'docker networking'",
 		);
-		expect(guardNearPatterns("docker networking")).toContain(
-			"docker networking%",
-		);
+		expect(nearPatterns("docker networking")).toContain("docker networking%");
 	});
 
 	it("the near scan always ends LIMIT (cap + 1)", () => {
@@ -255,6 +261,12 @@ describe("findTitleMatches", () => {
 						content: 3,
 						updated: undefined,
 					},
+					{
+						id: 2,
+						root_id: 3,
+						content: null,
+						updated: undefined,
+					},
 				],
 			}),
 			BOX,
@@ -262,6 +274,7 @@ describe("findTitleMatches", () => {
 		);
 		expect(rows.rows).toEqual([
 			{ id: "1", root_id: "2", content: "3", updated: "" } satisfies GuardRow,
+			{ id: "2", root_id: "3", content: "", updated: "" } satisfies GuardRow,
 		]);
 	});
 });

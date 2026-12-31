@@ -6,8 +6,15 @@
 // `fresh-refused`/`walk-truncated` arms) — because the kernel mutates by
 // raw id (the `foreign`/`doc-id` arms on `DeleteBlockOutcome`).
 
-import type { DeleteBlockClient, SqlClient } from "./client.js";
-import { blockInDoc, scopingRefusalOf, type ScopingRefusal } from "./byId.js";
+import type { BlockTransaction } from "siyuan-kernel-api";
+import type { ChildBlocksClient, SqlClient } from "./client.js";
+import {
+	blockInDoc,
+	rootEcho,
+	scopingRefusalOf,
+	type ScopingRefusal,
+} from "./byId.js";
+import { verifyWithinWindow } from "./convergence.js";
 import {
 	freshRefusalOf,
 	judgeFreshOverWalk,
@@ -32,12 +39,12 @@ import {
 } from "./failure.js";
 
 /** Structural client subset the delete primitives need (tests stub it).
- * The write entry's WriteKernelClient extends this. deleteBlock's contract
- * lives once in client.ts's DeleteBlockClient — the block delete is its
- * only write-path consumer (the section flows delete through the
- * batched route); the SQL surface (the pre-mutation membership
+ * The write entry's WriteKernelClient extends this. The block delete is the
+ * only write-path consumer of `deleteBlock` (the section flows delete
+ * through the batched route); the SQL surface (the pre-mutation membership
  * read) is this interface's alone, as is removeDocByID. */
-export interface DeleteKernelClient extends DeleteBlockClient, SqlClient {
+export interface DeleteKernelClient extends SqlClient, ChildBlocksClient {
+	deleteBlock(id: string): Promise<BlockTransaction[]>;
 	removeDocByID(id: string): Promise<null>;
 }
 
@@ -77,6 +84,12 @@ export function deleteLanded(input: {
 	return gone ? { kind: "gone" } : { kind: "still-present" };
 }
 
+/** A judged delete row: the target first, then the cascade descendants
+ * in judged document order. The target's content rides the membership
+ * read (nullable — a non-`in-doc` kind that still proceeds), the
+ * descendants' from the stake walk. */
+export type JudgedDeleteBlock = { blockId: string; content: string | null };
+
 /** Outcome of the verified block delete, as a closed union:
  * - `judged` — the mutation's transport succeeded and the landing was
  *   judged from the post-delete walk; `verdict` is the delete-landed
@@ -84,7 +97,9 @@ export function deleteLanded(input: {
  *   pre-mutation membership read (null when that read did not see the
  *   target — the absent fall-through, including an index-lag false
  *   absent, where the delete still lands without content to itemize),
- *   and `postWalk` is the judgment's evidence and the consumer's echo
+ *   `judgedBlocks` is the full judged closure the receipt itemizes (the
+ *   target first, then the cascade descendants in judged order), and
+ *   `postWalk` is the judgment's evidence and the consumer's echo
  *   snapshot
  * - `foreign` / `doc-id` — pre-mutation scoping refusal (the shared
  *   `ScopingRefusal` shape, declared once in byId.ts beside the
@@ -123,6 +138,10 @@ export type DeleteBlockOutcome =
 			kind: "judged";
 			verdict: DeleteLandedOutcome;
 			content: string | null;
+			/** The judged closure: the target first (content may be null on
+			 * a non-`in-doc` membership kind that proceeded), then the cascade
+			 * descendants from the stake walk in document order. */
+			judgedBlocks: JudgedDeleteBlock[];
 			postWalk: WalkedTree;
 			/** The pre-mutation walk the fresh-content guard judged over —
 			 * the stake snapshot. The ok path's one carried piece of the
@@ -185,11 +204,12 @@ export async function deleteBlockVerified(
 	// Stake derivation: the cascade's descendants from
 	// `cascadeDescendantsOf`, target first, then descendants in document
 	// order (the pinned judged order).
+	const descendants = cascadeDescendantsOf(judgedWalk, input.blockId);
 	const judged = await judgeFreshOverWalk(
 		client,
 		[
 			{ blockId: input.blockId, baseline: input.baselineFor(input.blockId) },
-			...cascadeDescendantsOf(judgedWalk, input.blockId).map((b) => ({
+			...descendants.map((b) => ({
 				blockId: b.id,
 				baseline: input.baselineFor(b.id),
 			})),
@@ -204,11 +224,23 @@ export async function deleteBlockVerified(
 		return catchMutation(err);
 	}
 	try {
-		const postWalk = await walkBlockTree(client, input.rootId);
+		// Post-write walk: a mid-walk vanish becomes incomplete evidence; a
+		// vanished root still fails verification.
+		const postWalk = await walkBlockTree(client, input.rootId, {
+			tolerateVanished: "belowRoot",
+		});
+		const content = membership.kind === "in-doc" ? membership.content : null;
 		return {
 			kind: "judged",
 			verdict: deleteLanded({ blockId: input.blockId, postWalk }),
-			content: membership.kind === "in-doc" ? membership.content : null,
+			content,
+			judgedBlocks: [
+				{ blockId: input.blockId, content },
+				...descendants.map((b) => ({
+					blockId: b.id,
+					content: b.content,
+				})),
+			],
 			postWalk,
 			judgedWalk,
 		};
@@ -226,23 +258,39 @@ export async function deleteBlockVerified(
  * success, and the SQL index lags). "mutated" is the honest terminal
  * state. The pre-delete walk rides the `mutated` arm: it is the evidence
  * the consumer's invalidRefs payload and receipt consume, captured before
- * the doc (and its block set) vanished. */
+ * the doc (and its block set) vanished. `not-in-source` is the
+ * pre-mutation scoping refusal: the box-scoped blocks-index read (polled
+ * over the convergence window) found no `type='d'` row for `docId` in
+ * `boxId` — missing, a block id, or another notebook's doc. The kernel
+ * resolves any block id to its containing document and deletes the whole
+ * doc, so the gate is required. No fresh-content guard: this is explicit
+ * container-level destruction whose receipt itemizes every lost block;
+ * the caller owns that confirmation. */
 export type DeleteDocOutcome =
 	| { kind: "mutated"; preWalk: WalkedTree }
+	| { kind: "not-in-source"; docId: string }
 	| DriftFailure
 	| MutationPhaseFailure;
 
-/** The doc delete: pre-delete walk (evidence — the doc's full block set,
- * gone after the mutation) → removeDocByID. No landing judgment exists —
- * the rationale lives on `DeleteDocOutcome`. Pre-mutation failures
- * propagate raw — nothing is in flight. */
+/** The doc delete: box-scoped doc-row gate (convergence-polled — a doc
+ * minted moments ago may lag the blocks index) → pre-delete walk
+ * (evidence — the doc's full block set, gone after the mutation) →
+ * removeDocByID. No landing judgment or fresh guard exists — the
+ * rationales live on `DeleteDocOutcome`. Pre-mutation failures propagate
+ * raw — nothing is in flight. */
 export async function deleteDocVerified(
 	client: DeleteKernelClient,
 	probe: KernelProbeResult,
-	input: { docId: string },
+	input: { docId: string; boxId: string },
 ): Promise<DeleteDocOutcome> {
 	const drift = refuseDrift(probe);
 	if (drift !== undefined) return drift;
+	const docRow = await verifyWithinWindow(() =>
+		rootEcho(client, input.boxId, input.docId),
+	);
+	if (docRow === undefined) {
+		return { kind: "not-in-source", docId: input.docId };
+	}
 	// Failures propagate raw — nothing in flight; the truncated receipt
 	// just covers the seen prefix.
 	const preWalk = await walkBlockTree(client, input.docId);

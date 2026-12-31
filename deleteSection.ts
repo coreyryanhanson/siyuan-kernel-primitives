@@ -36,15 +36,6 @@ import { catchMutation, refuseDrift } from "./failure.js";
  * its root id (`WalkedTree.rootId`). */
 export type DeleteSectionKernelClient = TransactKernelClient & SqlClient;
 
-/** The sequence's phase unions — the batched sequences' shared arm sets
- * (`batch.ts`'s `BatchedRefusal` / `BatchedUnverified`). The phase
- * semantics (pre-mutation refusal vs outcome-unknown, and why a
- * post-mutation arm can never be worded as a refusal) are canonical
- * there. */
-export type DeleteSectionRefusal = BatchedRefusal;
-
-export type DeleteSectionUnverified = BatchedUnverified;
-
 /** The judged arms — the core's judged phase (`...JudgedPhase`) split
  * structurally: the clean `judged` arm gains the receipt's named
  * `heading` field, the adverse arms ride verbatim. The judged set —
@@ -93,8 +84,8 @@ export type DeleteSectionVerdict =
  * `post-walk-truncated` — the core's adverse arms), carried as evidence,
  * never silence. */
 export type DeleteSectionOutcome =
-	| { kind: "refused"; refusal: DeleteSectionRefusal }
-	| { kind: "unverified"; outcome: DeleteSectionUnverified }
+	| { kind: "refused"; refusal: BatchedRefusal }
+	| { kind: "unverified"; outcome: BatchedUnverified }
 	| { kind: "judged"; verdict: DeleteSectionVerdict };
 
 /** The verified section delete, whole: the core's plan phase

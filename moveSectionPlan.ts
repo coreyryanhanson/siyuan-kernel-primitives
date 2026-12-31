@@ -39,11 +39,12 @@
 //   end; the chain anchor is the destination doc's last root-level block
 //   (`deriveMoveAnchor`'s omitted-id arm — a positive projection over the
 //   root-level sibling run, which truncation cannot shorten, on a walk
-//   the destination gate below has proven complete). The kernel
-//   never leaves a doc childless (a deleted paragraph is re-minted), so
-//   the `append`-kind anchor is unreachable — and a `parentID` batch
-//   would prepend at the document's start in reversed order (live-pinned),
-//   so the shape fails closed rather than issues.
+//   the destination gate below has proven complete). The kernel never
+//   leaves a doc childless (a deleted paragraph is re-minted), but a
+//   caller-held walk of a leaf id or a failed tree load can be complete
+//   and empty; the destination gate refuses that as `empty-destination`
+//   because a `parentID` batch would prepend at the document's start in
+//   reversed order (live-pinned).
 // - The anchors are container-local sibling positions: a destination
 //   section inside a quote, callout, list, or superblock re-nests the
 //   moved members into that container (the section rule's locality, the
@@ -125,6 +126,9 @@ import { foreignRefusalOf, type ForeignRefusal } from "./byId.js";
  *   after it into itself — the outline corruption this mode exists to
  *   prevent. The mode never rewrites levels, so it refuses rather than
  *   reports.
+ * - `empty-destination` — the doc-end form's destination walk is complete
+ *   but empty (leaf id / failed tree load): no root-level anchor exists,
+ *   and the `parentID` fallback would prepend.
  * - `already-at-destination` — the group is already at the destination,
  *   derived two ways (`derivation` names which): `boundary-in-set` — the
  *   destination section's boundary is the moved heading itself, so the
@@ -146,6 +150,7 @@ export type MoveSectionRefusal =
 			role: "source" | "destination";
 			refusal: SectionRefusal | ForeignRefusal;
 	  }
+	| { kind: "empty-destination"; blockId: string; destRootId: string }
 	| { kind: "own-closure"; blockId: string; toHeadingId: string }
 	| {
 			kind: "shallower-than-boundary";
@@ -209,23 +214,23 @@ export type MoveSectionPlanResult =
 	| MoveSectionRefusal;
 
 /** The chain arm's anchor: the destination's derived move anchor,
- * narrowed to the shape the codec issues. The refused shapes are
- * internal invariants (the doc-end form — the kernel never leaves a doc
- * childless), and the destination gate refused truncation and absence. */
+ * narrowed to the shape the codec issues. The destination gate already
+ * refused truncation, absence, and the doc-end form's complete-empty
+ * walk, so the remaining refusal shapes are defensive: they return a
+ * typed refusal instead of throwing across the closed-union contract. */
 function chainAnchorOf(
 	walk: WalkedTree,
 	toHeadingId: string | undefined,
-): { anchorId: string; anchorAt: "doc-end" | "section-end" } {
+	blockId: string,
+):
+	| { anchorId: string; anchorAt: "doc-end" | "section-end" }
+	| MoveSectionRefusal {
 	const anchor = deriveMoveAnchor(walk, toHeadingId);
 	if (anchor.kind === "append") {
-		throw new Error(
-			"internal: doc-end move anchor on a childless destination doc",
-		);
+		return { kind: "empty-destination", blockId, destRootId: walk.rootId };
 	}
 	if (anchor.kind !== "move") {
-		throw new Error(
-			`internal: destination move anchor refused (${anchor.kind})`,
-		);
+		return { kind: "walk-refused", role: "destination", refusal: anchor };
 	}
 	return { anchorId: anchor.previousID, anchorAt: anchor.at };
 }
@@ -269,10 +274,11 @@ export function planMoveSection(input: {
 		};
 	}
 	// Doc-end form: the destination walk is consumed only for the chain
-	// anchor's derivation; its root and completeness are gated here
-	// (without the completeness gate an empty span would reach the anchor
-	// tripwire as a throw). The defined form's destination gate below
-	// rides `sectionOf`, which carries both arms itself.
+	// anchor's derivation; its root, completeness, and non-emptiness are
+	// gated here (a complete empty walk has no root-level anchor, and the
+	// kernel's parentID fallback would prepend). The defined form's
+	// destination gate below rides `sectionOf`, which carries both arms
+	// itself.
 	if (input.toHeadingId === undefined) {
 		const foreign = foreignRefusalOf(
 			input.destWalk,
@@ -291,6 +297,13 @@ export function planMoveSection(input: {
 				kind: "walk-refused",
 				role: "destination",
 				refusal: { kind: "walk-truncated" },
+			};
+		}
+		if (input.destWalk.blocks.length === 0) {
+			return {
+				kind: "empty-destination",
+				blockId: input.blockId,
+				destRootId: input.destRootId,
 			};
 		}
 	}
@@ -321,13 +334,18 @@ export function planMoveSection(input: {
 	// destination section's boundary heading, the chain arm on the
 	// destination's derived move anchor. The tag makes the codec's anchor
 	// reads total — no non-null assertions.
-	const anchoring =
-		boundary !== null
-			? { arm: "boundary" as const, anchorId: boundary.id }
-			: {
-					arm: "chain" as const,
-					...chainAnchorOf(input.destWalk, input.toHeadingId),
-				};
+	let anchoring: MoveSectionAnchoring & { anchorId: string };
+	if (boundary !== null) {
+		anchoring = { arm: "boundary", anchorId: boundary.id };
+	} else {
+		const chain = chainAnchorOf(
+			input.destWalk,
+			input.toHeadingId,
+			input.blockId,
+		);
+		if ("kind" in chain) return chain;
+		anchoring = { arm: "chain", ...chain };
+	}
 	if (boundary !== null) {
 		const movedLevel = headingLevel(source.section.heading);
 		const boundaryLevel = headingLevel(boundary);

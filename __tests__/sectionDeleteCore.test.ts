@@ -10,12 +10,14 @@
 // their suites (deleteSection.test.ts / replace.test.ts).
 
 import { describe, expect, it } from "vitest";
+import { SiYuanApiError } from "siyuan-kernel-api";
 import {
 	sectionDeleteApply,
 	sectionDeletePlan,
 	type SectionDeletePlan,
 } from "../sectionDeleteCore.js";
 import { deepChain } from "./readStub.js";
+import { stubClient } from "./writeStub.js";
 import {
 	DELETE_SET,
 	baseTree,
@@ -358,6 +360,37 @@ describe("sectionDeleteApply", () => {
 			kind: "walk-failed",
 			error: walkError,
 			judgedBlockIds: [],
+		});
+	});
+
+	it("tolerates a mid-walk vanish on the empty-issued-set fresh walk — incomplete evidence, never walk-failed", async () => {
+		const vanished = new SiYuanApiError(
+			200,
+			-1,
+			"block not found or its encrypted notebook is locked",
+		);
+		const plan = await planned({ headingId: "h2", includeHeading: false });
+		const { client } = stubClient({
+			getChildBlocks: (id) => {
+				if (id === "d-doc")
+					return [
+						{
+							id: "box",
+							type: "b",
+							subType: "",
+							content: "",
+							markdown: "",
+						},
+					];
+				if (id === "box") throw vanished;
+				return [];
+			},
+		});
+		const outcome = await sectionDeleteApply(client, plan);
+		expect(outcome).toEqual({
+			kind: "judged",
+			postWalk: expect.objectContaining({ incomplete: true }),
+			judgedBlocks: [],
 		});
 	});
 

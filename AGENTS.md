@@ -71,8 +71,9 @@ it and carries its evidence.
   `deleteBlockVerified` / `deleteDocVerified`, and `deleteSectionVerified`
   (heading plus every member, one kernel transaction, judged from the single
   post-write walk), plus the outcome/failure vocabularies (`CreateDocOutcome`
-  and its failure arms, `MutationFailure` / `VerificationCause`, `KernelRefusal`
-  / `JudgedTransportFailure` / `JudgedWalkFailure`, `BatchedRefusal` /
+  and its failure arms, `MutationFailure` (whose `verification-failed` cause is
+  the read barrel's `KernelCause`), `KernelRefusal` / `JudgedKernelRefusal` /
+  `JudgedTransportFailure` / `JudgedWalkFailure`, `BatchedRefusal` /
   `BatchedUnverified`, `ScopingRefusal` / `ForeignRefusal`, and the fresh-guard
   surface types). Importing it is the deliberate, greppable act.
 - `siyuan-kernel-primitives/testing` (`testing.ts`) — the SQL routing classifier
@@ -90,25 +91,28 @@ Invariants over the surface:
   `MAX_WALK_DEPTH` the walk stops and NAMES it. A truncated walk's presences are
   sound (every seen block's sibling run and parent chain are complete); its
   absences are not. `incomplete` covers the depth bound and a tolerated vanish
-  (the kernel's code:-1 envelope on a read-path walk). Positive arms (`landed`,
-  "still present") survive truncation; negative arms (`absent-from-tree`, gone,
-  `vanished`) become explicit unconfirmed arms (`landing-unconfirmed`,
-  `absence-unconfirmed`, `post-walk-truncated`). The payload-free
-  `walk-truncated` discriminant means exclusively the pre-mutation refusal
-  (nothing applied); write-feeding projections take the whole `WalkedTree` and
-  refuse it before any kernel call. The bare-list helpers (`inSubtree`,
-  `landingId`, `idSet`, `byIdMap`, `siblingRunOf`) are the deliberate exception
-  — each caller derives from a whole `WalkedTree` after a truncation gate, over
-  an anchor's sibling run, or for presence/identity over a possibly incomplete
-  walk (sound because every seen row's sibling run is complete).
-  `partitionByAbsence` (read barrel) is the one home of the split; its tagged
-  union (`complete` / `unconfirmed`, exported `PartitionByAbsence`) makes
-  reading `absentIds` off an incomplete walk's split a compile error.
-  `orphanedMembersOf` composes it over the post-delete walk, and downstream
-  write flows (gnubrain) partition their acked set through it. The in-repo write
-  verdicts deliberately do NOT route through it — each re-encodes the split
-  under a phase-explicit name (`absence-unconfirmed`, `landing-unconfirmed`,
-  `walk-truncated`), a documented decision.
+  (the kernel's code:-1 envelope on a walk). Post-write verification walks use
+  `tolerateVanished: "belowRoot"`: a mid-walk vanish becomes an incomplete walk
+  the verdicts word as unconfirmed, while a vanished root still propagates into
+  the `verification-failed`/`walk-failed` arm, never a tolerated empty tree
+  behind HTTP success. Positive arms (`landed`, "still present") survive
+  truncation; negative arms (`absent-from-tree`, gone, `vanished`) become
+  explicit unconfirmed arms (`landing-unconfirmed`, `absence-unconfirmed`,
+  `post-walk-truncated`). The payload-free `walk-truncated` discriminant means
+  exclusively the pre-mutation refusal (nothing applied); write-feeding
+  projections take the whole `WalkedTree` and refuse it before any kernel call.
+  The bare-list helpers (`inSubtree`, `landingId`, `idSet`, `byIdMap`,
+  `siblingRunOf`) are the deliberate exception — each caller derives from a
+  whole `WalkedTree` after a truncation gate, over an anchor's sibling run, or
+  for presence/identity over a possibly incomplete walk (sound because every
+  seen row's sibling run is complete). `partitionByAbsence` (read barrel) is the
+  one home of the split; its tagged union (`complete` / `unconfirmed`, exported
+  `PartitionByAbsence`) makes reading `absentIds` off an incomplete walk's split
+  a compile error. `orphanedMembersOf` composes it over the post-delete walk,
+  and downstream write flows (gnubrain) partition their acked set through it.
+  The in-repo write verdicts deliberately do NOT route through it — each
+  re-encodes the split under a phase-explicit name (`absence-unconfirmed`,
+  `landing-unconfirmed`, `walk-truncated`), a documented decision.
 - Consumers must import the `siyuan-kernel-api` identity surface (client, error
   classes, types) **from this package's read barrel**, never the dependency
   directly — this package is the sole requirer of layer 1, and that is what
@@ -128,13 +132,18 @@ Invariants over the surface:
   that kernel's behaviors and are falsified by this repo's suites.
 - Public write entries take a required `KernelProbeResult` and refuse on `drift`
   _before_ any kernel call; `probeKernel` **rethrows** kernel errors (each
-  caller owns its failure policy). Destroy-shaped mutations also take
-  served-baseline verdicts for the fresh-content guard; both preconditions are
-  compile-required, and a stale baseline refuses deterministically. Internal
-  cores carry no probe or drift arm — each sequence gates drift at its
-  first-mutation position, and the section-move gate sits once at
-  `moveVerified`'s dispatch entry. Guard mechanics live on `fresh.ts` and
-  `edit.ts`; create's flow details on `create.ts`.
+  caller owns its failure policy). Destroy-shaped mutations other than the
+  whole-doc delete also take served-baseline verdicts for the fresh-content
+  guard; both preconditions are compile-required, and a stale baseline refuses
+  deterministically. Internal cores carry no probe or drift arm — each sequence
+  gates drift at its first-mutation position, and the section-move gate sits
+  once at `moveVerified`'s dispatch entry. Guard mechanics live on `fresh.ts`
+  and `edit.ts`; create's flow details on `create.ts`.
+- **Single-writer deployment posture.** All verified write sequences assume one
+  writer per workspace (one kernel per workspace, one writer); they are not
+  cross-writer locks. The batched section routes rely on it for single-doc
+  hygiene, and `replaceSectionVerified` runs its fresh-content guard before the
+  insert leg rather than re-running it before the delete leg.
 - Batched transport/judgment facts live on `batch.ts`, `sectionDeleteCore.ts`,
   and `moveSectionPlan.ts`; the HTTP-5xx-and-unusable-2xx-is-unknown rule lives
   on `failure.ts`. `createDocVerified`'s ID-addressed facts live on `create.ts`:
@@ -158,7 +167,8 @@ Invariants over the surface:
   and `verifyWithinWindow` the poll loop. Extend the table if a live run races
   it; do not add sleep/backoff knobs. Tests collapse the window through
   `withVerifyWindow` (importing `convergence.ts` directly, off the barrels),
-  never by mutating the frozen table. Its consumers are create and doc-move.
+  never by mutating the frozen table. Its consumers are create, doc-move, and
+  doc-delete.
 - The verified edit judges walk-vs-walk, never against the blocks index; its
   watched fields, absence arms, route-scoped coverage limits, and edit-only
   `absent-target` guard live on `edit.ts` and are live-pinned in
@@ -203,9 +213,10 @@ plus the cross-module invariants no single module owns.
 
 - `client.ts` — kernel capability subsets: `KernelReadClient` composes the read
   subsets (`SqlClient`, `ChildBlocksClient`, `SearchClient`, `HPathClient`);
-  write-side subsets (`TransactClient`, `DeleteBlockClient`) and flow subsets
-  stay internal to `WriteKernelClient` (exported behind `./write`). No endpoint
-  is re-wrapped; each flow declares only the subset it consumes.
+  write-side `TransactClient` and flow subsets stay internal to
+  `WriteKernelClient` (exported behind `./write`), which composes only the write
+  flows' subsets plus `getVersion` — not `SearchClient`. No endpoint is
+  re-wrapped; each flow declares only the subset it consumes.
 - `walk.ts` — document-order `getChildBlocks` walk and recursion policy; never
   SQL enumeration. `WalkedTree` carries the truncation split.
 - `containers.ts` — `TARGETABLE_CONTAINER_TYPES` (frozen) is the public
@@ -243,8 +254,10 @@ plus the cross-module invariants no single module owns.
   `refuseDrift`, `catchMutation` / `catchVerification`, and `causeOf` +
   `KernelCause` (classification half of the layer-1 identity surface). The
   mutation-phase classifier maps transport failures, HTTP 5xx, and unusable 2xx
-  to `transport-unverified` before payload interpretation. Auth/429 policy is
-  phase-split, both halves justified on its docstrings.
+  to `transport-unverified` before payload interpretation; the two-arg
+  `catchMutation` attaches the batched route's judged set to both
+  outcome-unknown arms (`JudgedKernelRefusal`, `JudgedTransportFailure`).
+  Auth/429 policy is phase-split, both halves justified on its docstrings.
 - `convergence.ts` — shared async-index poll loop and fixed retry table
   (`verifyWithinWindow`, `withVerifyWindow`, `VERIFY_RETRY_DELAYS_MS`); internal
   seam, rides no barrel.
@@ -259,13 +272,11 @@ plus the cross-module invariants no single module owns.
   the data shape guard), 200 response shape guard, and blocks-index visibility
   poll over the convergence window. Arm shapes and kernel facts are on its
   docstring.
-- `insert.ts` — verified insert: one `doOperations` entry per markdown insert,
-  whole body in its `data`, and insert-landed predicate (returned id counts only
-  when genuinely new: present post-write, absent pre-write) shared by every
-  insert consumer.
-- `edit.ts` — verified edit: walk-vs-walk landed judgment over four watched
-  fields and edit-only `absent-target` guard (a complete walk emits every blocks
-  row except the `d` root, so an absent target refuses pre-mutation).
+- `insert.ts` — verified insert: the anchor-addressed mutation, pre-write
+  provenance gates, and the insert-landed predicate shared by every insert
+  consumer (kernel facts and arms on its docstring).
+- `edit.ts` — verified edit: walk-vs-walk landed judgment and the edit-only
+  `absent-target` guard (watched fields and coverage limits on its docstring).
 - `move.ts` — verified block/doc moves and two-route `moveVerified` dispatch.
   Fold-blind rule it structurally enforces (stated here because no single module
   owns it): _a move target must not be a section-bearing heading unless the
@@ -283,16 +294,14 @@ plus the cross-module invariants no single module owns.
   probe — each sequence gates drift at its first-mutation position) and its
   consumers: verified section delete and replace-section sequence (plan before
   insert, drift refused at entry and again inside the insert leg, idempotent).
-  The three batched sequences' outcome unions are phase-explicit — `refused`
-  (pre-mutation, provably nothing applied) / `unverified` (a mutation ran or may
-  have run; `KernelRefusal` is NOT proof of non-application on the batched
-  route) / `judged` (a verdict rendered, clean or adverse) — so a new arm cannot
-  omit its phase and retry safety keys on the discriminant, not a kind list.
+  The three batched sequences' outcome unions are phase-explicit (`refused` /
+  `unverified` / `judged`), so retry safety keys on the discriminant, not a kind
+  list (arm semantics on each union and `batch.ts`).
 - `batch.ts` — batched-route foundation, judgment-free: `transactThenWalk`.
   Transport-phase facts and the ≥32-op bulk path's single-tree constraint live
   on its docstring; internal to the write path, on the internal allow-list.
-- `delete.ts` — verified block/doc deletes; the doc-delete receipt itemizes
-  every lost block and carries no landing judgment.
+- `delete.ts` — verified block/doc deletes; both gate caller provenance, and the
+  doc delete's receipt itemizes every lost block without a landing judgment.
 - `index.ts` / `testing.ts` — read and test-seam barrels described in the
   public-API bullets above.
 - `write.ts` — write barrel: every write verdict is a closed union carrying

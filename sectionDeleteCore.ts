@@ -4,8 +4,9 @@
 // and `sectionDeleteApply` (one transaction of the plan's ops, then the
 // walk partition over the single post-write walk). `deleteSection.ts`
 // composes them with `includeHeading: true`; `replace.ts` with
-// `includeHeading: false` around its insert leg. Internal module: the
-// tool-facing outcome unions stay with the composing sequences.
+// `includeHeading: false` around its insert leg. Internal module: only the
+// judged-block row shape rides `./write`; the tool-facing outcome unions stay
+// with the composing sequences.
 //
 // The flag is structural: it selects the two derivations the plan makes
 // from the ONE section it derives —
@@ -149,12 +150,13 @@ export type SectionDeletePlan = Extract<
  *   as `members-survived`/`nothing-deleted`.
  * - `mutation-failed` — the transaction call threw; the RAW error
  *   instance rides the arm with the judged set attached. This is the
- *   documented transport fact, not a verdict: the arm is deliberately
- *   raw, and each consuming sequence classifies at its own posture
- *   (`catchMutation` rethrows auth/429 raw — they belong to the
- *   breaker and 429-cooldown paths, not a verdict — so classifying
- *   inside the core would drop exactly the errors whose partial state
- *   must survive). */
+ *   documented transport fact, not a verdict: delete-section classifies
+ *   it with `catchMutation` (rethrows auth/429 raw — they belong to the
+ *   breaker and 429-cooldown paths, not a verdict), while
+ *   replace-section forwards it verbatim inside its delete-leg wrapper
+ *   because its insert has already landed — the consumer attaches the
+ *   replacement identity and rethrows auth/429 from there. Classifying
+ *   inside the core would drop per-sequence posture and partial state. */
 export type SectionDeleteApplyJudgedPhase =
 	| {
 			kind: "judged";
@@ -273,7 +275,9 @@ export async function sectionDeleteApply(
 	const judgedIds = plan.judgedBlocks.map((b) => b.blockId);
 	if (plan.ops.length === 0) {
 		try {
-			const postWalk = await walkBlockTree(client, plan.rootId);
+			const postWalk = await walkBlockTree(client, plan.rootId, {
+				tolerateVanished: "belowRoot",
+			});
 			return { kind: "judged", postWalk, judgedBlocks: plan.judgedBlocks };
 		} catch (err) {
 			return { kind: "walk-failed", error: err, judgedBlockIds: judgedIds };

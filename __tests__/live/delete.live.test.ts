@@ -408,6 +408,43 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 		);
 
 		it(
+			"deleteDocVerified refuses a block id and a foreign-notebook doc pre-mutation — the doc survives",
+			async () => {
+				const docId = await mintDoc(
+					client,
+					box,
+					"/delete doc refused source",
+					"# Refused source\n\nbody paragraph\n",
+				);
+				const { blocks } = await walkBlockTree(client, docId);
+				const blockId = blocks.find((b) => b.content === "body paragraph")!.id;
+
+				const blockOutcome = await deleteDocVerified(client, probe, {
+					docId: blockId,
+					boxId: box,
+				});
+				expect(blockOutcome).toEqual({
+					kind: "not-in-source",
+					docId: blockId,
+				});
+
+				const foreignOutcome = await deleteDocVerified(client, probe, {
+					docId,
+					boxId: fx.notebookIds.fixtureB,
+				});
+				expect(foreignOutcome).toEqual({
+					kind: "not-in-source",
+					docId,
+				});
+
+				// Neither refusal mutated: the doc and its block set survive.
+				const after = await walkBlockTree(client, docId);
+				expect(after.blocks.some((b) => b.id === blockId)).toBe(true);
+			},
+			LIVE_TIMEOUT,
+		);
+
+		it(
 			"deleteDocVerified returns the pre-delete walk as evidence with no landing judgment — the deleted root's walk throws the ambiguous 'block not found' error, distinct from a never-existed id's",
 			async () => {
 				const docId = await mintDoc(
@@ -419,6 +456,7 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 
 				const outcome = await deleteDocVerified(client, probe, {
 					docId,
+					boxId: box,
 				});
 				expect(outcome.kind).toBe("mutated");
 				if (outcome.kind !== "mutated") return;

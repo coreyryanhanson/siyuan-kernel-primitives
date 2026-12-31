@@ -162,7 +162,6 @@ describe("barrel completeness", () => {
 		// Per-flow structural client subsets — WriteKernelClient composes
 		// them; tests stub them against the module files.
 		"CreateKernelClient",
-		"DeleteBlockClient",
 		"EditKernelClient",
 		"InsertKernelClient",
 		"MoveBlockKernelClient",
@@ -214,7 +213,6 @@ describe("barrel completeness", () => {
 		"MoveSectionPlan",
 		"MoveSectionPlanResult",
 		"judgeMoveSectionLanded",
-		"MoveSectionLandedVerdict",
 		// The shared pre-judgment seam — failure.ts is a leaf; only
 		// MutationFailure rides ./write, the consumer names none of these.
 		"refuseDrift",
@@ -237,15 +235,12 @@ describe("barrel completeness", () => {
 		"SectionDeleteApplyUnverifiedPhase",
 		"SectionDeleteApplyOutcome",
 		"DeleteOp",
-		// The core's judged-block row shape — no consumer names it.
-		"JudgedSectionBlock",
 		// The replace sequence's phase sub-unions and survival seam —
 		// internal joins composed into the barreled unions, on the
 		// insertLanded precedent (structural typing means no consumer
 		// names them).
 		"ReplaceInsertUnverified",
 		"ReplaceDeleteLegUnverified",
-		"ReplaceDeleteLegJudged",
 		// The replace sequence's survival seam — the pure judgment over the
 		// delete leg's post-write walk, exported for suites on the
 		// insertLanded precedent; the reading type rides it (structural
@@ -267,7 +262,6 @@ describe("barrel completeness", () => {
 		"FreshInput",
 		"FreshTarget",
 		// Internal helpers the barrels deliberately do not surface.
-		"guardNearPatterns",
 		"MAX_WALK_DEPTH",
 		// Walk-set helpers the verification judgments derive from — pure
 		// walk projections; `siblingRunOf` is the same class (the move's

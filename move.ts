@@ -296,10 +296,16 @@ export async function moveBlockCore(
 	// A network drop here must never read as "unreachable" — the move may
 	// already be applied; the walks ride the `judged` arm as evidence.
 	try {
-		const postSourceWalk = await walkBlockTree(client, input.rootId);
+		// Post-write walk: a mid-walk vanish becomes incomplete evidence; a
+		// vanished root still fails verification.
+		const postSourceWalk = await walkBlockTree(client, input.rootId, {
+			tolerateVanished: "belowRoot",
+		});
 		const postDestWalk = input.sameDoc
 			? postSourceWalk
-			: await walkBlockTree(client, input.destRootId);
+			: await walkBlockTree(client, input.destRootId, {
+					tolerateVanished: "belowRoot",
+				});
 		const verdict = verifyMoveLanded({
 			blockId: input.blockId,
 			anchor: input.anchor,
@@ -348,7 +354,8 @@ export type MoveVerifiedOutcome =
  * Walk rule: the entry takes the caller's destination walk and owns the
  * source walk's single fetch — same-doc the caller's walk IS the source
  * walk, cross-doc the entry fetches it by `rootId` and no path fetches it
- * twice. Anchor rule: both routes' anchors derive inside on held walks,
+ * twice; a cross-doc fetch failure propagates raw (pre-mutation, nothing
+ * applied). Anchor rule: both routes' anchors derive inside on held walks,
  * and every verdict carries the anchor its route used (`judged` and the
  * post-derivation failure arms) — the consumer's echoes spread the
  * verdict's anchor, never a pre-derived one. The derivation's two
@@ -454,39 +461,48 @@ export type MoveDocLandedOutcome =
  * phase discipline as MoveBlockOutcome: `judged` (with the landed judgment
  * whose hpath evidence the echo consumes), `not-in-source` (pre-mutation
  * scoping refusal: docId names no doc row of the claimed notebook in the
- * blocks index), `drift` (checked before any kernel call),
- * `transport-unverified` (mutation phase, outcome UNKNOWN — transport
- * failure, kernel HTTP 5xx, or 2xx without a usable success envelope),
- * `kernel-refused` (synchronous rejection verbatim — the ancestor-move
- * class (its identity member, fromID ≡ toID, included) and the depth cap
- * reject synchronously, no pre-check), and `verification-failed` (the
- * hpath evidence read itself failed; the move may already be applied). */
+ * blocks index), `destination-not-in-source` (pre-mutation scoping
+ * refusal: destRootId names no doc row of the claimed notebook — missing,
+ * a block id, or a foreign-notebook doc; the kernel would resolve a block
+ * id to its containing doc and permit a cross-notebook move), `drift`
+ * (checked before any kernel call), `transport-unverified` (mutation
+ * phase, outcome UNKNOWN — transport failure, kernel HTTP 5xx, or 2xx
+ * without a usable success envelope), `kernel-refused` (synchronous
+ * rejection verbatim — the ancestor-move class (its identity member,
+ * fromID ≡ toID, included) and the depth cap reject synchronously, no
+ * pre-check), and `verification-failed` (the hpath evidence read itself
+ * failed; the move may already be applied). */
 export type MoveDocOutcome =
 	| { kind: "judged"; verdict: MoveDocLandedOutcome }
 	| { kind: "not-in-source"; docId: string }
+	| { kind: "destination-not-in-source"; destRootId: string }
 	| MutationFailure;
 
-/** The verified doc-level move, whole: scoping + ground-truth title capture
- * → moveDocsByID → the live-tree hpath judgment. The judgment composes
- * its expected hpath over the STORED title (`rootEcho` row — the kernel
- * normalizes titles at storage, and a concurrent rename must not read as
- * a failed move). The scoping read polls the convergence window (kb_read
- * serves doc ids from the LIVE walk, so a doc minted moments ago inside
- * the index-convergence window must be polled, not refused); window
- * exhaustion is exactly the `not-in-source` refusal, and a transport
- * failure in the attempt still rethrows verbatim (pre-mutation, nothing
- * applied). Classification mirrors the block move (the shared fork in
- * failure.ts). */
+/** The verified doc-level move, whole: source and destination scoping +
+ * ground-truth title capture → moveDocsByID → the live-tree hpath judgment.
+ * The judgment composes its expected hpath over the STORED title
+ * (`rootEcho` row — the kernel normalizes titles at storage, and a
+ * concurrent rename must not read as a failed move). Both scoping reads
+ * poll the convergence window (kb_read serves doc ids from the LIVE walk,
+ * so a doc minted moments ago inside the index-convergence window must be
+ * polled, not refused); window exhaustion is exactly the matching scoping
+ * refusal, and a transport failure in the attempt still rethrows verbatim
+ * (pre-mutation, nothing applied). A defined destination must be a doc row
+ * of the claimed notebook: the kernel resolves any block id to its
+ * containing doc and allows cross-notebook moves, so the gate refuses
+ * both pre-mutation. Classification mirrors the block move (the shared
+ * fork in failure.ts). */
 export async function moveDocVerified(
 	client: MoveDocKernelClient,
 	probe: KernelProbeResult,
 	input: {
 		docId: string;
 		/** The moved doc's notebook — the notebook-root destination's toID
-		 * and the scoping read's box. */
+		 * and the scoping box for both the moved doc and a defined
+		 * destination. */
 		boxId: string;
-		/** Destination doc root id; undefined moves the doc to its notebook
-		 * root (the kernel's un-nest). */
+		/** Destination doc root id in `boxId`; undefined moves the doc to
+		 * its notebook root (the kernel's un-nest). */
 		destRootId?: string | undefined;
 	},
 ): Promise<MoveDocOutcome> {
@@ -499,6 +515,18 @@ export async function moveDocVerified(
 	);
 	if (movedEcho === undefined) {
 		return { kind: "not-in-source", docId: input.docId };
+	}
+	const destRootId = input.destRootId;
+	if (destRootId !== undefined) {
+		// Destination scoping: the kernel resolves a block id to its
+		// containing doc and accepts cross-notebook destinations; refuse
+		// anything but a doc row of the claimed notebook.
+		const destEcho = await verifyWithinWindow(() =>
+			rootEcho(client, input.boxId, destRootId),
+		);
+		if (destEcho === undefined) {
+			return { kind: "destination-not-in-source", destRootId };
+		}
 	}
 	try {
 		await client.moveDocsByID({

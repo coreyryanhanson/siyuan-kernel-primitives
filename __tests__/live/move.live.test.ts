@@ -629,6 +629,52 @@ describe.skipIf(!INTEGRATION || TOKEN === "")(
 		);
 
 		it(
+			"refuses block-id and foreign-notebook destinations pre-mutation — the doc stays put",
+			async () => {
+				const kid = await mintDoc(
+					client,
+					box,
+					"/MvS Kid",
+					"# MvS Kid\n\nkid body\n",
+				);
+				const dest = await mintDoc(
+					client,
+					box,
+					"/MvS Dest",
+					"# MvS Dest\n\n# MvS Block Dest\n\nblock body\n",
+				);
+				const blockDest = (await walkBlockTree(client, dest)).blocks.at(-1)!.id;
+				const blockOutcome = await moveDocVerified(client, probe, {
+					docId: kid,
+					boxId: box,
+					destRootId: blockDest,
+				});
+				expect(blockOutcome).toEqual({
+					kind: "destination-not-in-source",
+					destRootId: blockDest,
+				});
+
+				const foreignDest = await mintDoc(
+					client,
+					fx.notebookIds.fixtureB,
+					"/MvS Foreign Dest",
+					"# MvS Foreign Dest\n\nforeign body\n",
+				);
+				const foreignOutcome = await moveDocVerified(client, probe, {
+					docId: kid,
+					boxId: box,
+					destRootId: foreignDest,
+				});
+				expect(foreignOutcome).toEqual({
+					kind: "destination-not-in-source",
+					destRootId: foreignDest,
+				});
+				expect(await hPathByID(client, kid)).toBe("/MvS Kid");
+			},
+			LIVE_TIMEOUT,
+		);
+
+		it(
 			"a doc-level move past the kernel's 7-level depth cap is refused synchronously, verbatim",
 			async () => {
 				// A depth-7 destination chain (the kernel's creation cap): nesting
