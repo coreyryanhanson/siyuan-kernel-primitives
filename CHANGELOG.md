@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
 ### Breaking Changes
 
 - **Node floor raised to 22.22.1** — Node 20 is past end of life (April 2026).
